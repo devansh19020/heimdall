@@ -1,4 +1,4 @@
-package in.devansh.heimdall.gateway.dto.responsedto;
+package in.devansh.heimdall.gateway.dto;
 
 import lombok.AllArgsConstructor;
 import lombok.Getter;
