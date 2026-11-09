@@ -20,8 +20,8 @@ public class ManagementApiClient {
     private final RestClient restClient;
     private final String username;
     private final String password;
-    private String token;
-    private Instant expiresAt;
+    private volatile String token;
+    private volatile Instant expiresAt;
 
     public ManagementApiClient(@Value("${management.api.base-url}") String baseUrl,
                                @Value("${management.api.username}") String username,

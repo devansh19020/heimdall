@@ -1,33 +1,39 @@
 package in.devansh.heimdall.gateway.service;
 
-import jakarta.servlet.http.HttpServletRequest;
+import in.devansh.heimdall.gateway.dto.GatewayErrorResponse;
+import in.devansh.heimdall.gateway.dto.GatewayRoute;
+import in.devansh.heimdall.gateway.exception.GatewayPolicyException;
+import in.devansh.heimdall.gateway.model.CompiledRoute;
+import in.devansh.heimdall.gateway.model.RateLimitResult;
 
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
-
-import in.devansh.heimdall.gateway.dto.GatewayErrorResponse;
-import in.devansh.heimdall.gateway.dto.GatewayRoute;
-import in.devansh.heimdall.gateway.model.CompiledRoute;
+import java.util.regex.Pattern;
 
 @Service
 public class GatewayService {
 
+    private static final Pattern VALID_CORRELATION_ID = Pattern.compile("^[A-Za-z0-9-]{8,64}$");
+
     private final RouteRegistry routeRegistry;
     private final ObjectMapper objectMapper;
+    private final RateLimitService rateLimitService;
 
-    public GatewayService(RouteRegistry routeRegistry, ObjectMapper objectMapper) {
+    public GatewayService(RouteRegistry routeRegistry, ObjectMapper objectMapper,
+                          RateLimitService rateLimitService) {
         this.routeRegistry = routeRegistry;
         this.objectMapper = objectMapper;
+        this.rateLimitService = rateLimitService;
     }
 
     public ResponseEntity<byte[]> handle(HttpServletRequest request) {
@@ -63,17 +69,63 @@ public class GatewayService {
             return error(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method is not allowed for this route",
                     correlationId, headers);
         }
-        return null;
 
+        // Checking Rate Limiting
+        RateLimitResult rateLimit;
+        try {
+            rateLimit = rateLimitService.check(route, request.getRemoteAddr());
+        }
+        catch(GatewayPolicyException exception) {
+            outcome = exception.getOutcome();
+            statusCode = exception.getStatus().value();
+
+            return error(exception.getStatus(), exception.getMessage(), correlationId, null);
+        }
+
+        policyHeaders = rateLimitHeaders(rateLimit);
+
+        if(!rateLimit.isAllowed()) {
+            rateLimited = true;
+            outcome = "RATE_LIMITED";
+            statusCode = HttpStatus.TOO_MANY_REQUESTS.value();
+
+            policyHeaders.set(HttpHeaders.RETRY_AFTER,
+                    String.valueOf(rateLimit.getRetryAfterSeconds()));
+
+            return error(HttpStatus.TOO_MANY_REQUESTS, "Rate limit exceeded",
+                    correlationId, policyHeaders);
+        }
+
+        // Idempotency Check
+        if(route.isIdempotencyEnabled() && "POST".equals(request.getMethod())) {
+            //idempotencyService.
+        }
+
+        // TODO Phase 1: forward the request to the target (proxying is not implemented yet).
+        outcome = "NOT_IMPLEMENTED";
+        statusCode = HttpStatus.NOT_IMPLEMENTED.value();
+
+        return error(HttpStatus.NOT_IMPLEMENTED, "Request forwarding is not implemented yet",
+                correlationId, policyHeaders);
     }
 
     private String correlationId(HttpServletRequest request) {
         String correlationId = request.getHeader("X-Correlation-ID");
 
-        if(correlationId == null || correlationId.trim().isEmpty()) {
+        // Only well-formed IDs are reused; anything else (too long, odd characters) is replaced.
+        if(correlationId == null || !VALID_CORRELATION_ID.matcher(correlationId).matches()) {
             return UUID.randomUUID().toString();
         }
         return correlationId;
+    }
+
+    private HttpHeaders rateLimitHeaders(RateLimitResult result) {
+        HttpHeaders headers = new HttpHeaders();
+        if(result.getLimit() > 0) {
+            headers.set("X-RateLimit-Limit", String.valueOf(result.getLimit()));
+            headers.set("X-RateLimit-Remaining", String.valueOf(result.getRemaining()));
+        }
+        return headers;
     }
 
     private ResponseEntity<byte[]> error(HttpStatus status,

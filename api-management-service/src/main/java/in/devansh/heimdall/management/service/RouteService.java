@@ -4,10 +4,11 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.util.pattern.PathPatternParser;
+import org.springframework.web.util.pattern.PatternParseException;
 
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URI;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -32,9 +33,13 @@ import in.devansh.heimdall.management.exception.ApiException;
 import in.devansh.heimdall.management.repository.ApiRouteRepository;
 import in.devansh.heimdall.management.repository.ControlPlaneAuditRecordRepository;
 import in.devansh.heimdall.management.repository.RouteConfigurationVersionRepository;
+import in.devansh.heimdall.management.validation.HeaderRuleValidator;
+import in.devansh.heimdall.management.validation.TargetUrlValidator;
 
 @Service
 public class RouteService {
+
+    private static final PathPatternParser PATH_PATTERN_PARSER = new PathPatternParser();
 
     private final ApiRouteRepository apiRouteRepository;
     private final RouteConfigurationVersionRepository versionRepository;
@@ -43,12 +48,15 @@ public class RouteService {
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final GatewayConfigurationEventService configurationEventService;
+    private final TargetUrlValidator targetUrlValidator;
+    private final HeaderRuleValidator headerRuleValidator;
 
     public RouteService(ApiRouteRepository apiRouteRepository,
                         RouteConfigurationVersionRepository versionRepository,
                         ControlPlaneAuditRecordRepository auditRecordRepository, TenantContext tenantContext,
                         AuditService auditService, ObjectMapper objectMapper,
-                        GatewayConfigurationEventService configurationEventService) {
+                        GatewayConfigurationEventService configurationEventService,
+                        TargetUrlValidator targetUrlValidator, HeaderRuleValidator headerRuleValidator) {
         this.apiRouteRepository = apiRouteRepository;
         this.versionRepository = versionRepository;
         this.auditRecordRepository = auditRecordRepository;
@@ -56,6 +64,8 @@ public class RouteService {
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.configurationEventService = configurationEventService;
+        this.targetUrlValidator = targetUrlValidator;
+        this.headerRuleValidator = headerRuleValidator;
     }
 
     @Transactional
@@ -232,38 +242,37 @@ public class RouteService {
                     "pathPattern must start with the tenant prefix " + tenantPrefix);
         }
 
+        validatePathPattern(request.getPathPattern());
+
         if(!request.getTargetPathPrefix().startsWith("/")) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "targetPathPrefix must start with /");
         }
 
-        try {
-            URI uri = URI.create(request.getTargetBaseUrl());
-            if(!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())) {
-                throw new IllegalArgumentException();
-            }
-        }
-        catch(IllegalArgumentException exception) {
-            throw new ApiException(HttpStatus.BAD_REQUEST,
-                    "targetBaseUrl must be a valid HTTP or HTTPS URL");
-        }
+        targetUrlValidator.validate(request.getTargetBaseUrl());
 
         normalizeMethods(request.getAllowedMethods());
 
-        for(HeaderRuleRequest rule : request.getHeaderRules()) {
-            String direction = rule.getDirection().toUpperCase(Locale.ENGLISH);
-            String action = rule.getAction().toUpperCase(Locale.ENGLISH);
-            if(!"REQUEST".equals(direction) && !"RESPONSE".equals(direction)) {
+        headerRuleValidator.validate(request.getHeaderRules());
+    }
+
+    /**
+     * The gateway compiles every tenant's pattern together, so a pattern it cannot parse
+     * must be rejected here rather than breaking route reloads for all tenants.
+     */
+    private void validatePathPattern(String pathPattern) {
+        for(String segment : pathPattern.split("/")) {
+            if(".".equals(segment) || "..".equals(segment)) {
                 throw new ApiException(HttpStatus.BAD_REQUEST,
-                        "Header direction must be REQUEST or RESPONSE");
+                        "pathPattern must not contain '.' or '..' segments");
             }
-            if(!"ADD".equals(action) && !"REMOVE".equals(action)) {
-                throw new ApiException(HttpStatus.BAD_REQUEST,
-                        "Header action must be ADD or REMOVE");
-            }
-            if("ADD".equals(action) &&
-                    (rule.getHeaderValue() == null || rule.getHeaderValue().trim().isEmpty())) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "ADD header rules require headerValue");
-            }
+        }
+
+        try {
+            PATH_PATTERN_PARSER.parse(pathPattern);
+        }
+        catch(PatternParseException exception) {
+            throw new ApiException(HttpStatus.BAD_REQUEST,
+                    "pathPattern is not a valid path pattern: " + exception.getMessage());
         }
     }
 
