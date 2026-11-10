@@ -81,14 +81,6 @@
                 }
             });
         });
-
-        document.querySelectorAll(".demo-login").forEach(function(button) {
-            button.addEventListener("click", function() {
-                elements.loginUsername.value = button.dataset.username;
-                elements.loginPassword.value = button.dataset.password;
-                elements.loginPassword.focus();
-            });
-        });
     }
 
     function restoreSession() {
@@ -384,6 +376,8 @@
         elements.organizationId.value = organization ? organization.id : "";
         elements.organizationName.value = organization ? organization.name : "";
         elements.organizationSlug.value = organization ? organization.slug : "";
+        // Routes are namespaced by slug, so the server rejects slug changes.
+        elements.organizationSlug.readOnly = !!organization;
         elements.organizationDialogTitle.textContent = organization ? "Edit organization" : "New organization";
         elements.organizationDialog.showModal();
         setTimeout(function() { elements.organizationName.focus(); }, 30);

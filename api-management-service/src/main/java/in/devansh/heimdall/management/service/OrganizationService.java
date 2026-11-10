@@ -93,14 +93,20 @@ public class OrganizationService {
     public OrganizationResponse update(Long id, OrganizationRequest request) {
         long startedAt = System.nanoTime();
         Organization organization = getOrganization(id);
+
+        // Every route's pathPattern starts with /<slug>/, so a slug change would leave the
+        // routes under the old prefix, free for another organization to claim.
+        if(!organization.getSlug().equals(request.getSlug())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "slug cannot be changed after creation");
+        }
+
         checkUnique(request.getName(), request.getSlug(), id);
         organization.setName(request.getName());
-        organization.setSlug(request.getSlug());
         organization.setUpdatedAt(LocalDateTime.now());
 
         auditService.record(organization, "UPDATE_ORGANIZATION",
                 "ORGANIZATION", id.toString(), startedAt,
-                "Organization name and slug updated");
+                "Organization name updated");
 
         configurationEventService.publish("ORGANIZATION_UPDATED",
                 organization.getId(), null, null);
@@ -199,6 +205,7 @@ public class OrganizationService {
         user.setUsername(request.getUsername());
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
         user.setEnabled(request.isEnabled());
+        user.setTokenVersion(user.getTokenVersion() + 1); // revoke tokens issued before this change
         user.setUpdatedAt(LocalDateTime.now());
 
         auditService.record(user.getOrganization(), "UPDATE_TENANT_ADMIN",

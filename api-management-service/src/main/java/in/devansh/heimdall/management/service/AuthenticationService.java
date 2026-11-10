@@ -1,12 +1,14 @@
 package in.devansh.heimdall.management.service;
 
+import in.devansh.heimdall.management.config.JwtProperties;
 import in.devansh.heimdall.management.dto.requestDto.LoginRequest;
 import in.devansh.heimdall.management.dto.responseDto.LoginResponse;
 import in.devansh.heimdall.management.entity.ManagementUser;
 import in.devansh.heimdall.management.entity.OrganizationStatus;
 import in.devansh.heimdall.management.exception.ApiException;
 import in.devansh.heimdall.management.repository.ManagementUserRepository;
-import org.springframework.beans.factory.annotation.Value;
+import in.devansh.heimdall.management.security.ActiveUserTokenValidator;
+import in.devansh.heimdall.management.security.LoginThrottleService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -18,6 +20,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Collections;
+import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class AuthenticationService {
@@ -25,44 +30,68 @@ public class AuthenticationService {
     private final ManagementUserRepository managementUserRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtEncoder jwtEncoder;
-    private final long expirationSeconds;
+    private final JwtProperties jwtProperties;
+    private final LoginThrottleService loginThrottleService;
+
+    /**
+     * Compared against when the username does not exist, so unknown and known usernames
+     * take the same bcrypt time and cannot be told apart by response timing.
+     */
+    private final String dummyPasswordHash;
 
     public AuthenticationService(ManagementUserRepository managementUserRepository,
                                  PasswordEncoder passwordEncoder, JwtEncoder jwtEncoder,
-                                 @Value("${security.jwt.expiration-seconds}") long expirationSeconds) {
+                                 JwtProperties jwtProperties, LoginThrottleService loginThrottleService) {
         this.managementUserRepository = managementUserRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtEncoder = jwtEncoder;
-        this.expirationSeconds = expirationSeconds;
+        this.jwtProperties = jwtProperties;
+        this.loginThrottleService = loginThrottleService;
+        this.dummyPasswordHash = passwordEncoder.encode(UUID.randomUUID().toString());
     }
 
     @Transactional(readOnly = true)
-    public LoginResponse login(LoginRequest request) {
+    public LoginResponse login(LoginRequest request, String clientIp) {
 
-        ManagementUser user = managementUserRepository.findByUsername(request.getUsername())
-                .orElseThrow(() -> invalidCredentials());
+        loginThrottleService.assertAllowed(request.getUsername(), clientIp);
 
-        if(!user.isEnabled() || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+        Optional<ManagementUser> found = managementUserRepository.findByUsername(request.getUsername());
+
+        // Always run bcrypt, and check "enabled" only afterwards, so timing does not
+        // reveal whether the username exists or is disabled.
+        String hash = found.isPresent() ? found.get().getPasswordHash() : dummyPasswordHash;
+        boolean passwordMatches = passwordMatches(request.getPassword(), hash);
+
+        if(!found.isPresent() || !passwordMatches || !found.get().isEnabled()) {
+            loginThrottleService.recordFailure(request.getUsername(), clientIp);
             throw invalidCredentials();
         }
+
+        ManagementUser user = found.get();
 
         if(user.getOrganization() != null && user.getOrganization().getStatus() != OrganizationStatus.ACTIVE) {
             throw new ApiException(HttpStatus.FORBIDDEN, "The organization is not active");
         }
 
+        loginThrottleService.recordSuccess(request.getUsername());
+
         Instant issuedAt = Instant.now();
         String role = user.getRole().getName();
         Long organizationId = user.getOrganization() == null ? null : user.getOrganization().getId();
+        long expirationSeconds = jwtProperties.getExpirationSeconds();
 
         JwtClaimsSet.Builder claims = JwtClaimsSet.builder()
-                .issuer("gatekeeper-api-management")
+                .issuer(jwtProperties.getIssuer())
+                .audience(Collections.singletonList(jwtProperties.getAudience()))
                 .issuedAt(issuedAt)
                 .expiresAt(issuedAt.plusSeconds(expirationSeconds))
                 .subject(user.getUsername())
-                .claim("role", role);
+                .id(UUID.randomUUID().toString())
+                .claim(ActiveUserTokenValidator.ROLE_CLAIM, role)
+                .claim(ActiveUserTokenValidator.TOKEN_VERSION_CLAIM, user.getTokenVersion());
 
         if(organizationId != null) {
-            claims.claim("organizationId", organizationId);
+            claims.claim(ActiveUserTokenValidator.ORGANIZATION_CLAIM, organizationId);
         }
 
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
@@ -70,6 +99,16 @@ public class AuthenticationService {
                 JwtEncoderParameters.from(header, claims.build())).getTokenValue();
 
         return new LoginResponse(token, "Bearer", expirationSeconds, role, organizationId);
+    }
+
+    private boolean passwordMatches(String rawPassword, String hash) {
+        try {
+            return passwordEncoder.matches(rawPassword, hash);
+        }
+        catch(IllegalArgumentException exception) {
+            // bcrypt rejects passwords over 72 bytes. Treat them as a failed login, not a 500.
+            return false;
+        }
     }
 
     private RuntimeException invalidCredentials() {

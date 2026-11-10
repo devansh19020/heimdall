@@ -13,6 +13,7 @@ import java.time.LocalDateTime;
 import in.devansh.heimdall.management.entity.ControlPlaneAuditRecord;
 import in.devansh.heimdall.management.entity.Organization;
 import in.devansh.heimdall.management.repository.ControlPlaneAuditRecordRepository;
+import in.devansh.heimdall.management.web.CorrelationIdFilter;
 
 @Service
 public class AuditService {
@@ -55,6 +56,8 @@ public class AuditService {
         HttpServletRequest request = ((ServletRequestAttributes)
                 RequestContextHolder.getRequestAttributes())
                 .getRequest();
-        return request.getHeader("X-Correlation-ID");
+
+        // Only the validated ID set by CorrelationIdFilter is stored, never the raw header.
+        return CorrelationIdFilter.get(request);
     }
 }

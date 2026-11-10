@@ -1,6 +1,16 @@
+# Local development infrastructure. Values come from the repo-root .env file
+# (copy .env.example to .env and fill it in first).
+#
+#   docker compose up -d                    # Redis, Kafka, MongoDB
+#   docker compose --profile mysql up -d    # ...plus a MySQL container on port 3307
+#
+# Development only: Kafka uses PLAINTEXT without authentication, and all ports are
+# published on the host. Do not expose these services to untrusted networks.
+
 services:
   redis:
     image: redis:8-alpine
+    command: ["redis-server", "--requirepass", "${GATEKEEPER_REDIS_PASSWORD:?Set GATEKEEPER_REDIS_PASSWORD in .env}"]
     ports:
       - "6379:6379"
 
@@ -21,3 +31,39 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_NUM_PARTITIONS: 1
+
+  mongo:
+    # MongoDB 8.x refuses to start on Linux kernels 6.19.0-7.0.13 (SERVER-121912), which
+    # includes current Docker Desktop. Move to mongo:8 once Docker's kernel is >= 7.0.14.
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${GATEKEEPER_MONGO_ROOT_USERNAME:?Set GATEKEEPER_MONGO_ROOT_USERNAME in .env}
+      MONGO_INITDB_ROOT_PASSWORD: ${GATEKEEPER_MONGO_ROOT_PASSWORD:?Set GATEKEEPER_MONGO_ROOT_PASSWORD in .env}
+      MONGO_INITDB_DATABASE: heimdall_analytics
+      # Read by docker/mongo-init.js to create the application's non-root user.
+      GATEKEEPER_MONGO_USERNAME: ${GATEKEEPER_MONGO_USERNAME:?Set GATEKEEPER_MONGO_USERNAME in .env}
+      GATEKEEPER_MONGO_PASSWORD: ${GATEKEEPER_MONGO_PASSWORD:?Set GATEKEEPER_MONGO_PASSWORD in .env}
+    volumes:
+      - ./docker/mongo-init.js:/docker-entrypoint-initdb.d/mongo-init.js:ro
+      - mongo-data:/data/db
+
+  # Opt-in, for when MySQL is not installed locally. Published on 3307 so it does not
+  # clash with a local MySQL on 3306; point GATEKEEPER_DB_URL at port 3307 to use it.
+  mysql:
+    image: mysql:8.4
+    profiles: ["mysql"]
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${GATEKEEPER_MYSQL_ROOT_PASSWORD:?Set GATEKEEPER_MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: heimdall_management
+      MYSQL_USER: ${GATEKEEPER_MYSQL_USER:?Set GATEKEEPER_MYSQL_USER in .env}
+      MYSQL_PASSWORD: ${GATEKEEPER_MYSQL_PASSWORD:?Set GATEKEEPER_MYSQL_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+
+volumes:
+  mongo-data:
+  mysql-data:

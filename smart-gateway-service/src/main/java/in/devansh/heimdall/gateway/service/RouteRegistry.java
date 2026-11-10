@@ -1,9 +1,12 @@
 package in.devansh.heimdall.gateway.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.server.PathContainer;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
+import org.springframework.web.util.pattern.PatternParseException;
 
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -13,6 +16,8 @@ import in.devansh.heimdall.gateway.model.CompiledRoute;
 
 @Service
 public class RouteRegistry {
+
+    private static final Logger log = LoggerFactory.getLogger(RouteRegistry.class);
 
     private final PathPatternParser parser = new PathPatternParser();
 
@@ -24,7 +29,22 @@ public class RouteRegistry {
 
         if(gatewayRoutes != null) {
             for(GatewayRoute route : gatewayRoutes) {
-                PathPattern pattern = parser.parse(route.getPathPattern());
+                if(route.getPathPattern() == null) {
+                    log.error("Skipping route {} of organization {}: missing path pattern",
+                            route.getRouteId(), route.getOrganizationId());
+                    continue;
+                }
+
+                PathPattern pattern;
+                try {
+                    pattern = parser.parse(route.getPathPattern());
+                }
+                catch(PatternParseException exception) {
+                    // Skip only this route; one tenant's bad pattern must not break every tenant's routing.
+                    log.error("Skipping route {} of organization {}: invalid path pattern '{}'",
+                            route.getRouteId(), route.getOrganizationId(), route.getPathPattern());
+                    continue;
+                }
 
                 compiledRoutes.add(new CompiledRoute(route, pattern,
                         sourcePrefix(route.getPathPattern())));

@@ -58,14 +58,6 @@
                 <span>Sign in</span><span aria-hidden="true">→</span>
             </button>
 
-            <div class="demo-access">
-                <span>Demo shortcuts</span>
-                <div>
-                    <button type="button" class="chip demo-login" data-username="platform-admin" data-password="platform123">Platform</button>
-                    <button type="button" class="chip demo-login" data-username="foodfast-admin" data-password="foodfast123">FoodFast</button>
-                    <button type="button" class="chip demo-login" data-username="quickshop-admin" data-password="quickshop123">QuickShop</button>
-                </div>
-            </div>
         </form>
     </section>
 </main>
@@ -210,7 +202,7 @@
         <input id="organizationId" type="hidden">
         <div class="form-grid">
             <label class="field form-span"><span>Name</span><input id="organizationName" maxlength="150" placeholder="FoodFast" required></label>
-            <label class="field form-span"><span>Slug</span><input id="organizationSlug" maxlength="100" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="foodfast" required><small>Lowercase letters, numbers and hyphens.</small></label>
+            <label class="field form-span"><span>Slug</span><input id="organizationSlug" maxlength="100" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="foodfast" required><small>Lowercase letters, numbers and hyphens. Cannot be changed later.</small></label>
         </div>
         <div class="modal-actions"><button class="button button-quiet close-dialog" type="button">Cancel</button><button class="button button-primary" type="submit">Save organization</button></div>
     </form>
