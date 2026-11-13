@@ -126,6 +126,15 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk());
     }
 
+    @Test
+    void slugsTheGatewayServesItselfAreReserved() throws Exception {
+        mockMvc.perform(post("/api/platform/organizations")
+                        .header("Authorization", "Bearer " + platformToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Health Org\",\"slug\":\"health\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
     // --- Correlation IDs (#6) ---
 
     @Test
@@ -161,6 +170,8 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
         createRoute(tenant, "r4", "/route-org/{", "http://93.184.215.14", noRules, 400);
         createRoute(tenant, "r5", "/route-org/../other-org/**", "http://93.184.215.14", noRules, 400);
 
+        createRoute(tenant, "r6", "/route-org/a/**", "http://93.184.215.14", noRules, 400, 60_001);
+
         createRoute(tenant, "orders", "/route-org/orders/**", "http://93.184.215.14",
                 "[{\"direction\":\"REQUEST\",\"action\":\"ADD\",\"headerName\":\"Authorization\",\"headerValue\":\"Bearer upstream\"}]",
                 201);
@@ -186,9 +197,14 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
 
     private void createRoute(String tenantToken, String routeId, String pathPattern, String target,
                              String headerRules, int expectedStatus) throws Exception {
+        createRoute(tenantToken, routeId, pathPattern, target, headerRules, expectedStatus, 2000);
+    }
+
+    private void createRoute(String tenantToken, String routeId, String pathPattern, String target,
+                             String headerRules, int expectedStatus, int timeoutMs) throws Exception {
         String body = "{\"routeId\":\"" + routeId + "\",\"name\":\"Route " + routeId + "\"," +
                 "\"pathPattern\":\"" + pathPattern + "\",\"targetBaseUrl\":\"" + target + "\"," +
-                "\"targetPathPrefix\":\"/\",\"requestsPerMinute\":60,\"responseTimeoutMs\":2000," +
+                "\"targetPathPrefix\":\"/\",\"requestsPerMinute\":60,\"responseTimeoutMs\":" + timeoutMs + "," +
                 "\"idempotencyEnabled\":false,\"active\":true,\"allowedMethods\":[\"GET\"]," +
                 "\"headerRules\":" + headerRules + "}";
 

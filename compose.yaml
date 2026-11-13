@@ -3,6 +3,7 @@
 #
 #   docker compose up -d                    # Redis, Kafka, MongoDB
 #   docker compose --profile mysql up -d    # ...plus a MySQL container on port 3307
+#   docker compose --profile demo up -d     # ...plus an echo server on port 9000 to route to
 #
 # Development only: Kafka uses PLAINTEXT without authentication, and all ports are
 # published on the host. Do not expose these services to untrusted networks.
@@ -63,6 +64,18 @@ services:
       MYSQL_PASSWORD: ${GATEKEEPER_MYSQL_PASSWORD:?Set GATEKEEPER_MYSQL_PASSWORD in .env}
     volumes:
       - mysql-data:/var/lib/mysql
+
+  # Opt-in demo target that echoes each request back as JSON (method, path, query, headers, body).
+  #   docker compose --profile demo up -d
+  # Point a route's targetBaseUrl at http://localhost:9000 and set
+  # GATEKEEPER_TARGET_ALLOWED_HOSTS=localhost:9000 in .env (it is a loopback address).
+  # Request headers x-set-response-status-code: 503 and x-set-response-delay-ms: 3000
+  # make it return that status or answer slowly, for trying error handling and timeouts.
+  demo-target:
+    image: mendhak/http-https-echo:39
+    profiles: ["demo"]
+    ports:
+      - "9000:8080"
 
 volumes:
   mongo-data:

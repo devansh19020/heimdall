@@ -21,6 +21,9 @@ import in.devansh.heimdall.management.repository.RoleRepository;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 
 import in.devansh.heimdall.management.dto.requestDto.TenantOrganizationRequest;
@@ -28,6 +31,10 @@ import in.devansh.heimdall.management.event.GatewayConfigurationEventService;
 
 @Service
 public class OrganizationService {
+
+    /** First path segments the gateway serves itself, so no tenant may own them. */
+    private static final Set<String> RESERVED_SLUGS =
+            new HashSet<String>(Arrays.asList("health", "error", "actuator"));
 
     private final OrganizationRepository organizationRepository;
     private final ManagementUserRepository managementUserRepository;
@@ -54,6 +61,11 @@ public class OrganizationService {
     @Transactional
     public OrganizationResponse create(OrganizationRequest request) {
         long startedAt = System.nanoTime();
+
+        if(RESERVED_SLUGS.contains(request.getSlug())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST,
+                    "slug '" + request.getSlug() + "' is reserved by the gateway");
+        }
 
         checkUnique(request.getName(), request.getSlug(), null);
 

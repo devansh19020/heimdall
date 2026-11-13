@@ -1,6 +1,9 @@
 package in.devansh.heimdall.gateway;
 
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -8,7 +11,10 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.http.MediaType;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.GenericContainer;
@@ -16,31 +22,50 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.utility.DockerImageName;
 
-import java.util.Collections;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import in.devansh.heimdall.gateway.client.ManagementApiClient;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
-import in.devansh.heimdall.gateway.service.RouteRegistry;
+import in.devansh.heimdall.gateway.dto.HeaderRule;
+import in.devansh.heimdall.gateway.service.GatewayConfigurationLoader;
+import in.devansh.heimdall.gateway.support.TestTarget;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.Mockito.when;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * Boots the gateway against real Redis and Kafka, with the management API mocked, and checks
- * that Redis-backed rate limiting works end to end.
+ * End to end through the running gateway: servlet filters, Spring Security, real Redis and
+ * Kafka, and a real HTTP target. Only API Management is mocked.
  */
-@SpringBootTest
+@SpringBootTest(properties = {
+        "GATEKEEPER_GATEWAY_PASSWORD=test-gateway-service-password",
+        "GATEKEEPER_REDIS_PASSWORD=",
+        "gateway.config.refresh-interval-ms=3600000",
+        "gateway.proxy.max-request-bytes=1024"
+})
 @AutoConfigureMockMvc
 @Import(SmartGatewayServiceApplicationTests.Containers.class)
-@TestPropertySource(properties = {
-        "GATEKEEPER_GATEWAY_PASSWORD=test-gateway-service-password",
-        "GATEKEEPER_REDIS_PASSWORD="
-})
 @Testcontainers(disabledWithoutDocker = true)
 class SmartGatewayServiceApplicationTests {
+
+    private static final String CORRELATION_ID = "test-correlation-0001";
+
+    private static final TestTarget TARGET = startTarget();
+    private static final int CLOSED_PORT = closedPort();
 
     @TestConfiguration(proxyBeanMethods = false)
     static class Containers {
@@ -58,37 +83,213 @@ class SmartGatewayServiceApplicationTests {
         }
     }
 
+    @DynamicPropertySource
+    static void targets(DynamicPropertyRegistry registry) {
+        // The test target listens on loopback, so it has to be allow-listed like a dev target.
+        registry.add("gateway.proxy.allowed-hosts",
+                () -> "127.0.0.1:" + TARGET.port() + ",127.0.0.1:" + CLOSED_PORT);
+    }
+
     @MockitoBean
     private ManagementApiClient managementApiClient;
 
     @Autowired
-    private RouteRegistry routeRegistry;
+    private GatewayConfigurationLoader configurationLoader;
+
+    @Autowired
+    private KafkaTemplate<String, String> kafkaTemplate;
 
     @Autowired
     private MockMvc mockMvc;
 
+    @BeforeEach
+    void routes() {
+        String target = TARGET.baseUrl();
+
+        GatewayRoute orders = route("orders", "/acme/orders/**", target, "/v1", null, 2000, "GET", "POST");
+        orders.setHeaderRules(Arrays.asList(
+                rule("REQUEST", "ADD", "X-Tenant", "acme"),
+                rule("REQUEST", "REMOVE", "X-Remove-Me", null),
+                rule("RESPONSE", "REMOVE", "X-Upstream-Secret", null),
+                rule("RESPONSE", "ADD", "X-Gateway-Route", "orders")));
+
+        List<GatewayRoute> routes = Arrays.asList(
+                orders,
+                route("slow", "/acme/slow/**", target, "/slow", null, 300, "GET"),
+                route("errors", "/acme/errors/**", target, "/status", null, 2000, "GET"),
+                route("redirect", "/acme/redirect", target, "/redirect", null, 2000, "GET"),
+                route("limited", "/acme/limited/**", target, "/", 2, 2000, "GET"),
+                route("down", "/acme/down/**", "http://127.0.0.1:" + CLOSED_PORT, "/", null, 2000, "GET"),
+                route("blocked", "/acme/blocked/**", "http://127.0.0.1:1", "/", null, 2000, "GET"));
+
+        when(managementApiClient.fetchActiveRoutes()).thenReturn(routes);
+        configurationLoader.refresh();
+    }
+
+    @AfterAll
+    static void stopTarget() {
+        TARGET.close();
+    }
+
+    @Test
+    void forwardsWithPathRewriteHeaderRulesAndCorrelationId() throws Exception {
+        mockMvc.perform(get("/acme/orders/42?expand=items")
+                        .header("X-Correlation-ID", CORRELATION_ID)
+                        .header("X-API-Key", "gateway-credential")
+                        .header("X-Remove-Me", "client-secret")
+                        .header("Authorization", "Bearer end-user-token"))
+                .andExpect(status().isOk())
+                // what the target received
+                .andExpect(jsonPath("$.path").value("/v1/42"))
+                .andExpect(jsonPath("$.query").value("expand=items"))
+                .andExpect(jsonPath("$.headers['x-tenant']").value("acme"))
+                .andExpect(jsonPath("$.headers['authorization']").value("Bearer end-user-token"))
+                .andExpect(jsonPath("$.headers['x-correlation-id']").value(CORRELATION_ID))
+                .andExpect(jsonPath("$.headers['x-forwarded-for']").value("127.0.0.1"))
+                .andExpect(jsonPath("$.headers['x-remove-me']").doesNotExist())
+                .andExpect(jsonPath("$.headers['x-api-key']").doesNotExist())
+                // what the client received
+                .andExpect(header().stringValues("X-Correlation-ID", CORRELATION_ID))
+                .andExpect(header().string("X-Gateway-Route", "orders"))
+                .andExpect(header().doesNotExist("X-Upstream-Secret"));
+    }
+
+    @Test
+    void requestBodiesPassThroughUntouched() throws Exception {
+        mockMvc.perform(post("/acme/orders")
+                        .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                        .content("a=1&b=two"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.method").value("POST"))
+                .andExpect(jsonPath("$.body").value("a=1&b=two"));
+
+        mockMvc.perform(post("/acme/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"item\":\"book\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.body").value("{\"item\":\"book\"}"));
+    }
+
+    @Test
+    void targetErrorsAndRedirectsAreRelayedAsIs() throws Exception {
+        mockMvc.perform(get("/acme/errors/500"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(content().string("target exploded"));
+
+        mockMvc.perform(get("/acme/redirect"))
+                .andExpect(status().isFound())
+                .andExpect(header().string("Location", "http://example.org/"));
+    }
+
+    @Test
+    void slowTargetTimesOutWith504() throws Exception {
+        long startedAt = System.nanoTime();
+
+        mockMvc.perform(get("/acme/slow/report"))
+                .andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.message").value("The target did not respond in time"));
+
+        assertThat(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)).isLessThan(1500);
+    }
+
+    @Test
+    void unreachableAndBlockedTargetsAre502() throws Exception {
+        mockMvc.perform(get("/acme/down/x"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.message").value("The target could not be reached"));
+
+        mockMvc.perform(get("/acme/blocked/x"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.message").value("The route's target address is not allowed"));
+    }
+
+    @Test
+    void malformedAndOversizedRequestsAreRejected() throws Exception {
+        mockMvc.perform(get(URI.create("/acme/orders/%2e%2e/admin")))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/acme/orders")
+                        .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                        .content(new byte[2048]))
+                .andExpect(status().isContentTooLarge());
+
+        mockMvc.perform(get("/nobody/here"))
+                .andExpect(status().isNotFound())
+                .andExpect(header().string("X-Correlation-ID", not(containsString(" "))));
+    }
+
     @Test
     void rateLimitIsEnforcedThroughRedis() throws Exception {
-        GatewayRoute route = new GatewayRoute();
-        route.setOrganizationId(1L);
-        route.setRouteId("orders");
-        route.setPathPattern("/acme/orders/**");
-        route.setAllowedMethods(Collections.singleton("GET"));
-        route.setRequestsPerMinute(2);
-        when(managementApiClient.fetchActiveRoutes()).thenReturn(Collections.singletonList(route));
-        routeRegistry.replaceAll(managementApiClient.fetchActiveRoutes());
-
-        // Forwarding arrives in Phase 1; until then an allowed request ends with 501.
-        mockMvc.perform(get("/acme/orders/1").with(user("tester")))
-                .andExpect(status().isNotImplemented())
+        mockMvc.perform(get("/acme/limited/a"))
+                .andExpect(status().isOk())
                 .andExpect(header().string("X-RateLimit-Remaining", "1"));
 
-        mockMvc.perform(get("/acme/orders/1").with(user("tester")))
-                .andExpect(status().isNotImplemented())
+        mockMvc.perform(get("/acme/limited/a"))
+                .andExpect(status().isOk())
                 .andExpect(header().string("X-RateLimit-Remaining", "0"));
 
-        mockMvc.perform(get("/acme/orders/1").with(user("tester")))
+        mockMvc.perform(get("/acme/limited/a"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"));
+    }
+
+    @Test
+    void configurationEventTriggersReload() throws Exception {
+        Mockito.clearInvocations(managementApiClient);
+
+        // The listener starts from the latest offset, so keep publishing until its partition
+        // assignment has completed and an event gets through.
+        boolean reloaded = false;
+        for(int attempt = 0; attempt < 30 && !reloaded; attempt++) {
+            kafkaTemplate.send("gateway-configuration-events", "1:orders",
+                    "{\"eventType\":\"GATEWAY_CONFIGURATION_CHANGED\"}").get(10, TimeUnit.SECONDS);
+            Thread.sleep(500);
+
+            reloaded = Mockito.mockingDetails(managementApiClient).getInvocations().stream()
+                    .anyMatch(invocation -> invocation.getMethod().getName().equals("fetchActiveRoutes"));
+        }
+
+        assertThat(reloaded).as("a configuration event reloads routes from API Management").isTrue();
+    }
+
+    private static GatewayRoute route(String routeId, String pattern, String baseUrl, String prefix,
+                                      Integer requestsPerMinute, int timeoutMs, String... methods) {
+        GatewayRoute route = new GatewayRoute();
+        route.setOrganizationId(1L);
+        route.setRouteId(routeId);
+        route.setPathPattern(pattern);
+        route.setTargetBaseUrl(baseUrl);
+        route.setTargetPathPrefix(prefix);
+        route.setRequestsPerMinute(requestsPerMinute);
+        route.setResponseTimeoutMs(timeoutMs);
+        route.setAllowedMethods(new HashSet<String>(Arrays.asList(methods)));
+        return route;
+    }
+
+    private static HeaderRule rule(String direction, String action, String name, String value) {
+        HeaderRule rule = new HeaderRule();
+        rule.setDirection(direction);
+        rule.setAction(action);
+        rule.setHeaderName(name);
+        rule.setHeaderValue(value);
+        return rule;
+    }
+
+    private static TestTarget startTarget() {
+        try {
+            return new TestTarget();
+        }
+        catch(IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
+    }
+
+    private static int closedPort() {
+        try {
+            return TestTarget.closedPort();
+        }
+        catch(IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
     }
 }

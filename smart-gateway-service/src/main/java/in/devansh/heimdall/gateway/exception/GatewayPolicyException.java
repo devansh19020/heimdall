@@ -1,17 +1,11 @@
 package in.devansh.heimdall.gateway.exception;
 
-import lombok.Getter;
 import org.springframework.http.HttpStatus;
 
-@Getter
-public class GatewayPolicyException extends RuntimeException {
-
-    private final HttpStatus status;
-    private final String outcome;
+/** A gateway policy (rate limiting, idempotency, authorization) stopped the request. */
+public class GatewayPolicyException extends GatewayException {
 
     public GatewayPolicyException(HttpStatus status, String message, String outcome) {
-        super(message);
-        this.status = status;
-        this.outcome = outcome;
+        super(status, message, outcome);
     }
 }

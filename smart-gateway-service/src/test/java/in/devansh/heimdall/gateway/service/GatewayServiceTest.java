@@ -2,44 +2,103 @@ package in.devansh.heimdall.gateway.service;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.UUID;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
+import in.devansh.heimdall.gateway.exception.GatewayException;
 import in.devansh.heimdall.gateway.exception.GatewayPolicyException;
+import in.devansh.heimdall.gateway.filter.GatewayRequestAttributes;
+import in.devansh.heimdall.gateway.model.RateLimitResult;
+import in.devansh.heimdall.gateway.proxy.HeaderPolicy;
+import in.devansh.heimdall.gateway.proxy.ProxyClient;
+import in.devansh.heimdall.gateway.proxy.ProxyProperties;
+import in.devansh.heimdall.gateway.proxy.RequestBodyReader;
+import in.devansh.heimdall.gateway.proxy.TargetAddressPolicy;
+import in.devansh.heimdall.gateway.proxy.TargetResponse;
+import in.devansh.heimdall.gateway.proxy.TargetUriResolver;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class GatewayServiceTest {
 
+    private final ProxyProperties properties = new ProxyProperties(Duration.ofSeconds(2),
+            Duration.ofSeconds(10), 16, 1024, Duration.ofSeconds(30), "");
+
     private final RouteRegistry routeRegistry = new RouteRegistry();
     private final RateLimitService rateLimitService = mock(RateLimitService.class);
-    private final GatewayService gatewayService =
-            new GatewayService(routeRegistry, JsonMapper.builder().build(), rateLimitService);
+    private final ProxyClient proxyClient = mock(ProxyClient.class);
+
+    private final GatewayService gatewayService = new GatewayService(routeRegistry, rateLimitService,
+            new GatewayErrorResponder(JsonMapper.builder().build()), new TargetUriResolver(),
+            new TargetAddressPolicy(properties), new HeaderPolicy(), new RequestBodyReader(properties),
+            proxyClient, properties);
 
     @BeforeEach
     void routes() {
         GatewayRoute route = RouteRegistryTest.route("orders", "/acme/orders/**");
+        route.setAllowedMethods(new HashSet<String>(Arrays.asList("GET", "POST")));
+        route.setTargetBaseUrl("http://93.184.215.14:8080");
+        route.setTargetPathPrefix("/v1");
         route.setRequestsPerMinute(10);
+        route.setResponseTimeoutMs(60_000); // above the 10s cap
         routeRegistry.replaceAll(Collections.singletonList(route));
+
+        when(rateLimitService.check(any(GatewayRoute.class), anyString()))
+                .thenReturn(new RateLimitResult(true, 10, 9, 60));
     }
 
     @Test
-    void unknownPathIs404WithCorrelationId() {
-        ResponseEntity<byte[]> response = gatewayService.handle(request("GET", "/nowhere"));
+    void forwardsToRewrittenTargetWithCappedTimeoutAndRateLimitHeaders() {
+        when(proxyClient.forward(anyString(), any(URI.class), any(HttpHeaders.class), any(byte[].class),
+                any(Duration.class))).thenReturn(targetResponse(201, "created"));
+
+        MockHttpServletRequest request = request("POST", "/acme/orders/42");
+        request.setQueryString("expand=items");
+        request.setContent("{}".getBytes(StandardCharsets.UTF_8));
+
+        ResponseEntity<byte[]> response = gatewayService.handle(request);
+
+        ArgumentCaptor<URI> target = ArgumentCaptor.forClass(URI.class);
+        verify(proxyClient).forward(eq("POST"), target.capture(), any(HttpHeaders.class), any(byte[].class),
+                eq(Duration.ofSeconds(10)));
+
+        assertThat(target.getValue().toString()).isEqualTo("http://93.184.215.14:8080/v1/42?expand=items");
+        assertThat(response.getStatusCode().value()).isEqualTo(201);
+        assertThat(new String(response.getBody(), StandardCharsets.UTF_8)).isEqualTo("created");
+        assertThat(response.getHeaders().getFirst("X-RateLimit-Remaining")).isEqualTo("9");
+        assertThat(request.getAttribute(GatewayRequestAttributes.OUTCOME)).isEqualTo("FORWARDED");
+        assertThat(request.getAttribute(GatewayRequestAttributes.ROUTE_ID)).isEqualTo("orders");
+    }
+
+    @Test
+    void unknownPathIs404() {
+        MockHttpServletRequest request = request("GET", "/nowhere");
+
+        ResponseEntity<byte[]> response = gatewayService.handle(request);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(response.getHeaders().getFirst("X-Correlation-ID")).hasSize(36);
+        assertThat(request.getAttribute(GatewayRequestAttributes.OUTCOME)).isEqualTo("ROUTE_NOT_FOUND");
     }
 
     @Test
@@ -47,7 +106,7 @@ class GatewayServiceTest {
         ResponseEntity<byte[]> response = gatewayService.handle(request("DELETE", "/acme/orders/1"));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
-        assertThat(response.getHeaders().getFirst("Allow")).isEqualTo("GET");
+        assertThat(response.getHeaders().getFirst("Allow")).contains("GET", "POST");
     }
 
     @Test
@@ -64,21 +123,41 @@ class GatewayServiceTest {
     }
 
     @Test
-    void wellFormedCorrelationIdIsKeptAndMalformedOneReplaced() {
-        String good = UUID.randomUUID().toString();
+    void targetFailureBecomesJsonErrorAndKeepsRateLimitHeaders() {
+        when(proxyClient.forward(anyString(), any(URI.class), any(HttpHeaders.class), any(byte[].class),
+                any(Duration.class))).thenThrow(new GatewayException(HttpStatus.GATEWAY_TIMEOUT,
+                "The target did not respond in time", "TARGET_TIMEOUT"));
 
-        MockHttpServletRequest withGood = request("GET", "/nowhere");
-        withGood.addHeader("X-Correlation-ID", good);
-        assertThat(gatewayService.handle(withGood).getHeaders().getFirst("X-Correlation-ID")).isEqualTo(good);
+        MockHttpServletRequest request = request("GET", "/acme/orders/1");
+        ResponseEntity<byte[]> response = gatewayService.handle(request);
 
-        String bad = "x".repeat(200);
-        MockHttpServletRequest withBad = request("GET", "/nowhere");
-        withBad.addHeader("X-Correlation-ID", bad);
-        assertThat(gatewayService.handle(withBad).getHeaders().getFirst("X-Correlation-ID"))
-                .isNotEqualTo(bad).hasSize(36);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
+        assertThat(response.getHeaders().getFirst("X-RateLimit-Limit")).isEqualTo("10");
+        assertThat(request.getAttribute(GatewayRequestAttributes.OUTCOME)).isEqualTo("TARGET_TIMEOUT");
     }
 
-    private MockHttpServletRequest request(String method, String uri) {
+    @Test
+    void oversizedBodyIs413() {
+        MockHttpServletRequest request = request("POST", "/acme/orders/1");
+        request.setContent(new byte[17]);
+
+        assertThat(gatewayService.handle(request).getStatusCode()).isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
+    }
+
+    @Test
+    void ambiguousPathIs400() {
+        assertThat(gatewayService.handle(request("GET", "/acme/orders/..;/admin")).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    private static TargetResponse targetResponse(int status, String body) {
+        Map<String, List<String>> headers = new TreeMap<String, List<String>>(String.CASE_INSENSITIVE_ORDER);
+        headers.put("Content-Type", Collections.singletonList("text/plain"));
+        return new TargetResponse(status, java.net.http.HttpHeaders.of(headers, (n, v) -> true),
+                body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static MockHttpServletRequest request(String method, String uri) {
         MockHttpServletRequest request = new MockHttpServletRequest(method, uri);
         request.setRemoteAddr("203.0.113.7");
         return request;

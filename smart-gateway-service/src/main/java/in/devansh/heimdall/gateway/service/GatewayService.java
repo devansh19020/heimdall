@@ -1,122 +1,165 @@
 package in.devansh.heimdall.gateway.service;
 
-import in.devansh.heimdall.gateway.dto.GatewayErrorResponse;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
-import in.devansh.heimdall.gateway.exception.GatewayPolicyException;
+import in.devansh.heimdall.gateway.exception.GatewayException;
+import in.devansh.heimdall.gateway.filter.CorrelationIdFilter;
+import in.devansh.heimdall.gateway.filter.GatewayRequestAttributes;
 import in.devansh.heimdall.gateway.model.CompiledRoute;
 import in.devansh.heimdall.gateway.model.RateLimitResult;
+import in.devansh.heimdall.gateway.proxy.HeaderPolicy;
+import in.devansh.heimdall.gateway.proxy.ProxyClient;
+import in.devansh.heimdall.gateway.proxy.ProxyProperties;
+import in.devansh.heimdall.gateway.proxy.RequestBodyReader;
+import in.devansh.heimdall.gateway.proxy.TargetAddressPolicy;
+import in.devansh.heimdall.gateway.proxy.TargetResponse;
+import in.devansh.heimdall.gateway.proxy.TargetUriResolver;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
-import tools.jackson.databind.ObjectMapper;
 
-import java.nio.charset.StandardCharsets;
-import java.time.LocalDateTime;
+import java.net.URI;
+import java.time.Duration;
 import java.util.Optional;
-import java.util.UUID;
-import java.util.regex.Pattern;
 
+/**
+ * The request pipeline: match a route, check the method, rate limit, then forward to the
+ * target with the route's path rewrite, header rules and timeout.
+ *
+ * Every way a request can end sets an outcome code, which AccessLogFilter logs and Phase 4
+ * will publish as an access event.
+ */
 @Service
 public class GatewayService {
 
-    private static final Pattern VALID_CORRELATION_ID = Pattern.compile("^[A-Za-z0-9-]{8,64}$");
-
     private final RouteRegistry routeRegistry;
-    private final ObjectMapper objectMapper;
     private final RateLimitService rateLimitService;
+    private final GatewayErrorResponder errorResponder;
+    private final TargetUriResolver targetUriResolver;
+    private final TargetAddressPolicy targetAddressPolicy;
+    private final HeaderPolicy headerPolicy;
+    private final RequestBodyReader requestBodyReader;
+    private final ProxyClient proxyClient;
+    private final ProxyProperties proxyProperties;
 
-    public GatewayService(RouteRegistry routeRegistry, ObjectMapper objectMapper,
-                          RateLimitService rateLimitService) {
+    public GatewayService(RouteRegistry routeRegistry, RateLimitService rateLimitService,
+                          GatewayErrorResponder errorResponder, TargetUriResolver targetUriResolver,
+                          TargetAddressPolicy targetAddressPolicy, HeaderPolicy headerPolicy,
+                          RequestBodyReader requestBodyReader, ProxyClient proxyClient,
+                          ProxyProperties proxyProperties) {
         this.routeRegistry = routeRegistry;
-        this.objectMapper = objectMapper;
         this.rateLimitService = rateLimitService;
+        this.errorResponder = errorResponder;
+        this.targetUriResolver = targetUriResolver;
+        this.targetAddressPolicy = targetAddressPolicy;
+        this.headerPolicy = headerPolicy;
+        this.requestBodyReader = requestBodyReader;
+        this.proxyClient = proxyClient;
+        this.proxyProperties = proxyProperties;
     }
 
     public ResponseEntity<byte[]> handle(HttpServletRequest request) {
-        long startedAt = System.nanoTime();
-
-        String outcome = "TARGET_ERROR";
-        int statusCode = HttpStatus.INTERNAL_SERVER_ERROR.value();
-        boolean rateLimited = false;
+        String outcome = "GATEWAY_ERROR";
+        GatewayRoute route = null;
         HttpHeaders policyHeaders = new HttpHeaders();
 
-        String correlationId = correlationId(request);
+        String correlationId = CorrelationIdFilter.get(request);
 
-        Optional<CompiledRoute> matchedRoute = routeRegistry.find(request.getRequestURI());
-
-        if(!matchedRoute.isPresent()) {
-            outcome = "ROUTE_NOT_FOUND";
-            statusCode = HttpStatus.NOT_FOUND.value();
-
-            return error(HttpStatus.NOT_FOUND, "No active route matches this request",
-                    correlationId, null);
-        }
-
-        CompiledRoute compiledRoute = matchedRoute.get();
-        GatewayRoute route = compiledRoute.getGatewayRoute();
-
-        if(!route.getAllowedMethods().contains(request.getMethod())) {
-            outcome = "METHOD_NOT_ALLOWED";
-            statusCode = HttpStatus.METHOD_NOT_ALLOWED.value();
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.set(HttpHeaders.ALLOW, String.join(", ", route.getAllowedMethods()));
-
-            return error(HttpStatus.METHOD_NOT_ALLOWED, "HTTP method is not allowed for this route",
-                    correlationId, headers);
-        }
-
-        // Checking Rate Limiting
-        RateLimitResult rateLimit;
         try {
-            rateLimit = rateLimitService.check(route, request.getRemoteAddr());
+            String path = TargetUriResolver.requestPath(request);
+            TargetUriResolver.validatePath(path);
+
+            Optional<CompiledRoute> matchedRoute = routeRegistry.find(path);
+
+            if(!matchedRoute.isPresent()) {
+                outcome = "ROUTE_NOT_FOUND";
+
+                return errorResponder.error(HttpStatus.NOT_FOUND, "No active route matches this request",
+                        correlationId, null);
+            }
+
+            CompiledRoute compiledRoute = matchedRoute.get();
+            route = compiledRoute.getGatewayRoute();
+
+            if(!route.getAllowedMethods().contains(request.getMethod())) {
+                outcome = "METHOD_NOT_ALLOWED";
+
+                HttpHeaders headers = new HttpHeaders();
+                headers.set(HttpHeaders.ALLOW, String.join(", ", route.getAllowedMethods()));
+
+                return errorResponder.error(HttpStatus.METHOD_NOT_ALLOWED,
+                        "HTTP method is not allowed for this route", correlationId, headers);
+            }
+
+            // Checking Rate Limiting
+            RateLimitResult rateLimit = rateLimitService.check(route, request.getRemoteAddr());
+
+            policyHeaders = rateLimitHeaders(rateLimit);
+
+            if(!rateLimit.isAllowed()) {
+                outcome = "RATE_LIMITED";
+
+                policyHeaders.set(HttpHeaders.RETRY_AFTER, String.valueOf(rateLimit.getRetryAfterSeconds()));
+
+                return errorResponder.error(HttpStatus.TOO_MANY_REQUESTS, "Rate limit exceeded",
+                        correlationId, policyHeaders);
+            }
+
+            // Idempotency Check (Phase 3)
+            if(route.isIdempotencyEnabled() && "POST".equals(request.getMethod())) {
+                //idempotencyService.
+            }
+
+            // Forwarding
+            URI target = targetUriResolver.resolve(compiledRoute, path, request.getQueryString());
+            targetAddressPolicy.check(target);
+
+            byte[] body = requestBodyReader.read(request);
+            HttpHeaders requestHeaders = headerPolicy.requestHeaders(request, route, correlationId);
+
+            TargetResponse targetResponse = proxyClient.forward(request.getMethod(), target,
+                    requestHeaders, body, timeout(route));
+
+            HttpHeaders responseHeaders = headerPolicy.responseHeaders(targetResponse.getHeaders(), route);
+            // The gateway's rate-limit headers replace any the target sent.
+            policyHeaders.forEach((name, values) -> {
+                responseHeaders.remove(name);
+                responseHeaders.addAll(name, values);
+            });
+
+            outcome = "FORWARDED";
+
+            return ResponseEntity.status(targetResponse.getStatus())
+                    .headers(responseHeaders)
+                    .body(targetResponse.getBody());
         }
-        catch(GatewayPolicyException exception) {
+        catch(GatewayException exception) {
             outcome = exception.getOutcome();
-            statusCode = exception.getStatus().value();
 
-            return error(exception.getStatus(), exception.getMessage(), correlationId, null);
-        }
-
-        policyHeaders = rateLimitHeaders(rateLimit);
-
-        if(!rateLimit.isAllowed()) {
-            rateLimited = true;
-            outcome = "RATE_LIMITED";
-            statusCode = HttpStatus.TOO_MANY_REQUESTS.value();
-
-            policyHeaders.set(HttpHeaders.RETRY_AFTER,
-                    String.valueOf(rateLimit.getRetryAfterSeconds()));
-
-            return error(HttpStatus.TOO_MANY_REQUESTS, "Rate limit exceeded",
+            return errorResponder.error(exception.getStatus(), exception.getMessage(),
                     correlationId, policyHeaders);
         }
-
-        // Idempotency Check
-        if(route.isIdempotencyEnabled() && "POST".equals(request.getMethod())) {
-            //idempotencyService.
+        finally {
+            request.setAttribute(GatewayRequestAttributes.OUTCOME, outcome);
+            if(route != null) {
+                request.setAttribute(GatewayRequestAttributes.ROUTE_ID, route.getRouteId());
+                request.setAttribute(GatewayRequestAttributes.ORGANIZATION_ID, route.getOrganizationId());
+            }
         }
-
-        // TODO Phase 1: forward the request to the target (proxying is not implemented yet).
-        outcome = "NOT_IMPLEMENTED";
-        statusCode = HttpStatus.NOT_IMPLEMENTED.value();
-
-        return error(HttpStatus.NOT_IMPLEMENTED, "Request forwarding is not implemented yet",
-                correlationId, policyHeaders);
     }
 
-    private String correlationId(HttpServletRequest request) {
-        String correlationId = request.getHeader("X-Correlation-ID");
+    /** The route's timeout, capped at gateway.proxy.max-response-timeout. */
+    private Duration timeout(GatewayRoute route) {
+        Duration max = proxyProperties.getMaxResponseTimeout();
 
-        // Only well-formed IDs are reused; anything else (too long, odd characters) is replaced.
-        if(correlationId == null || !VALID_CORRELATION_ID.matcher(correlationId).matches()) {
-            return UUID.randomUUID().toString();
+        if(route.getResponseTimeoutMs() == null || route.getResponseTimeoutMs() <= 0) {
+            return max;
         }
-        return correlationId;
+
+        Duration configured = Duration.ofMillis(route.getResponseTimeoutMs());
+        return configured.compareTo(max) > 0 ? max : configured;
     }
 
     private HttpHeaders rateLimitHeaders(RateLimitResult result) {
@@ -126,22 +169,5 @@ public class GatewayService {
             headers.set("X-RateLimit-Remaining", String.valueOf(result.getRemaining()));
         }
         return headers;
-    }
-
-    private ResponseEntity<byte[]> error(HttpStatus status,
-                                         String message,
-                                         String correlationId,
-                                         HttpHeaders additionalHeaders) {
-
-        GatewayErrorResponse response = new GatewayErrorResponse(status.value(), message,
-                correlationId, LocalDateTime.now());
-
-        HttpHeaders headers = additionalHeaders == null ? new HttpHeaders() : additionalHeaders;
-
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("X-Correlation-ID", correlationId);
-
-        return ResponseEntity.status(status).headers(headers)
-                .body(objectMapper.writeValueAsString(response).getBytes(StandardCharsets.UTF_8));
     }
 }

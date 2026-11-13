@@ -1,6 +1,7 @@
 package in.devansh.heimdall.management.dto.requestDto;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
@@ -41,8 +42,10 @@ public class RouteRequest {
     @Min(1)
     private Integer requestsPerMinute;
 
+    /** The gateway caps timeouts at gateway.proxy.max-response-timeout (60s by default). */
     @NotNull
     @Min(1)
+    @Max(60000)
     private Integer responseTimeoutMs;
 
     private boolean idempotencyEnabled;
