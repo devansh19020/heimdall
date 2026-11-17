@@ -29,6 +29,8 @@ public class GatewayRoute {
     private Long configurationVersion;
     private Set<String> allowedMethods = new HashSet<String>();
     private List<HeaderRule> headerRules = new ArrayList<HeaderRule>();
+    private String authMode = "NONE";
+    private Set<String> requiredScopes = new HashSet<String>();
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

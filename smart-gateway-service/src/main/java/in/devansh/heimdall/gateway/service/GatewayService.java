@@ -1,5 +1,7 @@
 package in.devansh.heimdall.gateway.service;
 
+import in.devansh.heimdall.gateway.auth.RouteAuthorizer;
+import in.devansh.heimdall.gateway.dto.GatewayApiKey;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
 import in.devansh.heimdall.gateway.exception.GatewayException;
 import in.devansh.heimdall.gateway.filter.CorrelationIdFilter;
@@ -35,6 +37,7 @@ import java.util.Optional;
 public class GatewayService {
 
     private final RouteRegistry routeRegistry;
+    private final RouteAuthorizer routeAuthorizer;
     private final RateLimitService rateLimitService;
     private final GatewayErrorResponder errorResponder;
     private final TargetUriResolver targetUriResolver;
@@ -44,12 +47,14 @@ public class GatewayService {
     private final ProxyClient proxyClient;
     private final ProxyProperties proxyProperties;
 
-    public GatewayService(RouteRegistry routeRegistry, RateLimitService rateLimitService,
+    public GatewayService(RouteRegistry routeRegistry, RouteAuthorizer routeAuthorizer,
+                          RateLimitService rateLimitService,
                           GatewayErrorResponder errorResponder, TargetUriResolver targetUriResolver,
                           TargetAddressPolicy targetAddressPolicy, HeaderPolicy headerPolicy,
                           RequestBodyReader requestBodyReader, ProxyClient proxyClient,
                           ProxyProperties proxyProperties) {
         this.routeRegistry = routeRegistry;
+        this.routeAuthorizer = routeAuthorizer;
         this.rateLimitService = rateLimitService;
         this.errorResponder = errorResponder;
         this.targetUriResolver = targetUriResolver;
@@ -93,8 +98,15 @@ public class GatewayService {
                         "HTTP method is not allowed for this route", correlationId, headers);
             }
 
-            // Checking Rate Limiting
-            RateLimitResult rateLimit = rateLimitService.check(route, request.getRemoteAddr());
+            GatewayApiKey apiKey = authorize(route, request, policyHeaders);
+            if(apiKey != null) {
+                request.setAttribute(GatewayRequestAttributes.API_KEY_PREFIX, apiKey.getKeyPrefix());
+            }
+
+            // A verified key gets its own bucket; everyone else is limited by IP address.
+            String client = apiKey != null ? "key:" + apiKey.getKeyPrefix()
+                    : "ip:" + request.getRemoteAddr().replace(':', '_');
+            RateLimitResult rateLimit = rateLimitService.check(route, client);
 
             policyHeaders = rateLimitHeaders(rateLimit);
 
@@ -151,6 +163,18 @@ public class GatewayService {
     }
 
     /** The route's timeout, capped at gateway.proxy.max-response-timeout. */
+    private GatewayApiKey authorize(GatewayRoute route, HttpServletRequest request, HttpHeaders policyHeaders) {
+        try {
+            return routeAuthorizer.authorize(route, request);
+        }
+        catch(GatewayException exception) {
+            if(exception.getStatus() == HttpStatus.UNAUTHORIZED) {
+                policyHeaders.set(HttpHeaders.WWW_AUTHENTICATE, "ApiKey header=\"X-API-Key\"");
+            }
+            throw exception;
+        }
+    }
+
     private Duration timeout(GatewayRoute route) {
         Duration max = proxyProperties.getMaxResponseTimeout();
 

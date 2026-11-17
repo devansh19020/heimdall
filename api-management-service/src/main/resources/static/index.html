@@ -157,6 +157,33 @@
                 </div>
             </section>
 
+            <section id="apiKeysSection" class="page-section hidden">
+                <div class="section-heading">
+                    <div>
+                        <p class="eyebrow">CLIENT ACCESS</p>
+                        <h1>API keys</h1>
+                        <p class="muted">Keys your clients send in the X-API-Key header to call routes that require one.</p>
+                    </div>
+                    <button id="createApiKeyButton" class="button button-primary" type="button">+ New API key</button>
+                </div>
+                <div class="table-card">
+                    <div class="table-toolbar">
+                        <span class="muted">To rotate a key, create a new one, move your clients to it, then revoke the old one.</span>
+                        <button id="refreshApiKeysButton" class="button button-quiet" type="button">Refresh</button>
+                    </div>
+                    <div class="table-scroll">
+                        <table>
+                            <thead><tr><th>Key</th><th>Scopes</th><th>Status</th><th>Expires</th><th>Created</th><th class="align-right">Actions</th></tr></thead>
+                            <tbody id="apiKeysTableBody"></tbody>
+                        </table>
+                    </div>
+                    <div id="apiKeysEmpty" class="empty-state hidden">
+                        <strong>No API keys</strong>
+                        <span>Create a key for each client that calls your protected routes.</span>
+                    </div>
+                </div>
+            </section>
+
             <section id="organizationProfileSection" class="page-section hidden">
                 <div class="section-heading">
                     <div>
@@ -258,11 +285,45 @@
             </div>
         </div>
         <div class="form-section">
+            <h3>Access</h3>
+            <div class="form-grid">
+                <label class="field"><span>Client authentication</span><select id="routeAuthMode"><option value="NONE">None (open route)</option><option value="API_KEY">API key required</option></select></label>
+                <label class="field"><span>Required scopes</span><input id="routeRequiredScopes" placeholder="orders:read"><small>Comma-separated. The key must carry all of them.</small></label>
+            </div>
+        </div>
+        <div class="form-section">
             <div class="inline-heading"><div><h3>Header rules</h3><p class="muted">Add or remove request and response headers.</p></div><button id="addHeaderRuleButton" class="button button-quiet" type="button">+ Add rule</button></div>
             <div id="headerRulesContainer" class="rules-list"></div>
         </div>
         <div class="modal-actions"><button class="button button-quiet close-dialog" type="button">Cancel</button><button class="button button-primary" type="submit">Save route</button></div>
     </form>
+</dialog>
+
+<dialog id="apiKeyDialog" class="modal">
+    <form id="apiKeyForm" class="modal-card">
+        <div class="modal-header">
+            <div><p class="eyebrow">CLIENT ACCESS</p><h2>New API key</h2></div>
+            <button class="icon-button close-dialog" type="button" aria-label="Close">×</button>
+        </div>
+        <div class="form-grid">
+            <label class="field form-span"><span>Name</span><input id="apiKeyName" maxlength="100" placeholder="mobile-app" required><small>Who uses this key. Shown in the list and in audit records.</small></label>
+            <label class="field form-span"><span>Scopes</span><input id="apiKeyScopes" placeholder="orders:read, orders:write"><small>Comma-separated lowercase names. A route can require any of them.</small></label>
+            <label class="field form-span"><span>Expires after (days)</span><input id="apiKeyExpiresInDays" type="number" min="1" max="3650" placeholder="Never"></label>
+        </div>
+        <div class="modal-actions"><button class="button button-quiet close-dialog" type="button">Cancel</button><button class="button button-primary" type="submit">Create key</button></div>
+    </form>
+</dialog>
+
+<dialog id="apiKeyCreatedDialog" class="modal">
+    <div class="modal-card">
+        <div class="modal-header">
+            <div><p class="eyebrow">CLIENT ACCESS</p><h2>Copy your API key</h2><p class="muted">This is the only time the key is shown. Store it somewhere safe; if it's lost, create a new one.</p></div>
+        </div>
+        <div class="form-grid">
+            <label class="field form-span"><span>API key</span><input id="apiKeyCreatedValue" readonly spellcheck="false" autocomplete="off"></label>
+        </div>
+        <div class="modal-actions"><button id="copyApiKeyButton" class="button button-quiet" type="button">Copy</button><button class="button button-primary close-dialog" type="button">I've stored it</button></div>
+    </div>
 </dialog>
 
 <dialog id="versionsDialog" class="modal modal-wide">

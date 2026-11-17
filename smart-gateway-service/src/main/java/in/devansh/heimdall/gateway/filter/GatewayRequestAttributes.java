@@ -7,6 +7,7 @@ public final class GatewayRequestAttributes {
     public static final String OUTCOME = "heimdall.gateway.outcome";
     public static final String ROUTE_ID = "heimdall.gateway.routeId";
     public static final String ORGANIZATION_ID = "heimdall.gateway.organizationId";
+    public static final String API_KEY_PREFIX = "heimdall.gateway.apiKeyPrefix";
 
     private GatewayRequestAttributes() {
     }

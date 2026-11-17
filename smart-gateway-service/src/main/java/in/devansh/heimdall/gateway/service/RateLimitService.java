@@ -33,13 +33,16 @@ public class RateLimitService {
                         "return tostring(current) .. ':' .. tostring(ttl);");
     }
 
-    public RateLimitResult check(GatewayRoute route, String clientIp) {
+    /**
+     * @param client who the limit applies to: {@code key:<prefix>} for a verified API key,
+     *               otherwise {@code ip:<address>}
+     */
+    public RateLimitResult check(GatewayRoute route, String client) {
         if(route.getRequestsPerMinute() == null) {
             return RateLimitResult.skipped();
         }
 
-        String key = "gateway:rate:" + route.getOrganizationId() + ":" + route.getRouteId() + ":" +
-                clientIp.replace(':', '_');
+        String key = "gateway:rate:" + route.getOrganizationId() + ":" + route.getRouteId() + ":" + client;
 
         try {
             String result = redisTemplate.execute(rateLimitScript,

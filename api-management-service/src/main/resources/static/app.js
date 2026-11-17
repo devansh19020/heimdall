@@ -9,6 +9,7 @@
         organizationId: null,
         organizations: [],
         routes: [],
+        apiKeys: [],
         organization: null,
         audits: [],
         currentSection: "overview"
@@ -38,7 +39,10 @@
             "routeDialogTitle", "routePk", "routeId", "routeName", "routePathPattern", "routeTargetBaseUrl",
             "routeTargetPathPrefix", "routeRequestsPerMinute", "routeResponseTimeout", "routeAllowedMethods",
             "routeIdempotency", "routeActive", "addHeaderRuleButton", "headerRulesContainer", "versionsDialog",
-            "versionsDialogTitle", "versionsTimeline", "toastContainer"
+            "versionsDialogTitle", "versionsTimeline", "toastContainer", "routeAuthMode", "routeRequiredScopes",
+            "apiKeysSection", "createApiKeyButton", "refreshApiKeysButton", "apiKeysTableBody", "apiKeysEmpty",
+            "apiKeyDialog", "apiKeyForm", "apiKeyName", "apiKeyScopes", "apiKeyExpiresInDays",
+            "apiKeyCreatedDialog", "apiKeyCreatedValue", "copyApiKeyButton"
         ];
 
         ids.forEach(function(id) {
@@ -67,6 +71,14 @@
         elements.addHeaderRuleButton.addEventListener("click", function() { addHeaderRule(); });
         elements.headerRulesContainer.addEventListener("click", removeHeaderRule);
         elements.refreshAuditButton.addEventListener("click", loadAudits);
+        elements.createApiKeyButton.addEventListener("click", openApiKeyDialog);
+        elements.refreshApiKeysButton.addEventListener("click", loadApiKeys);
+        elements.apiKeysTableBody.addEventListener("click", handleApiKeyAction);
+        elements.apiKeyForm.addEventListener("submit", saveApiKey);
+        elements.copyApiKeyButton.addEventListener("click", copyApiKey);
+        elements.apiKeyCreatedDialog.addEventListener("close", function() {
+            elements.apiKeyCreatedValue.value = "";
+        });
 
         document.querySelectorAll(".close-dialog").forEach(function(button) {
             button.addEventListener("click", function() {
@@ -183,6 +195,7 @@
         ] : [
             { id: "overview", label: "Overview" },
             { id: "routes", label: "Routes" },
+            { id: "apiKeys", label: "API keys" },
             { id: "organizationProfile", label: "My organization" },
             { id: "audit", label: "Audit records" }
         ];
@@ -204,6 +217,7 @@
             overview: elements.overviewSection,
             organizations: elements.organizationsSection,
             routes: elements.routesSection,
+            apiKeys: elements.apiKeysSection,
             organizationProfile: elements.organizationProfileSection,
             audit: elements.auditSection
         };
@@ -211,6 +225,7 @@
             overview: "Overview",
             organizations: "Organizations",
             routes: "Routes",
+            apiKeys: "API keys",
             organizationProfile: "My organization",
             audit: "Audit records"
         };
@@ -233,6 +248,9 @@
             }
             else if(section === "routes") {
                 await Promise.all([loadRoutes(), loadTenantOrganization(false)]);
+            }
+            else if(section === "apiKeys") {
+                await loadApiKeys();
             }
             else if(section === "organizationProfile") {
                 await loadTenantOrganization();
@@ -513,6 +531,7 @@
 
         elements.routesTableBody.innerHTML = routes.map(function(route) {
             var tags = [];
+            if(route.authMode === "API_KEY") { tags.push("API key"); }
             if(route.requestsPerMinute) { tags.push(route.requestsPerMinute + "/min"); }
             if(route.idempotencyEnabled) { tags.push("Idempotent"); }
             if(route.headerRules.length) { tags.push(route.headerRules.length + " headers"); }
@@ -574,6 +593,8 @@
         elements.routeAllowedMethods.value = route ? route.allowedMethods.join(", ") : "GET";
         elements.routeIdempotency.checked = route ? route.idempotencyEnabled : false;
         elements.routeActive.checked = route ? route.active : false;
+        elements.routeAuthMode.value = route && route.authMode ? route.authMode : "NONE";
+        elements.routeRequiredScopes.value = route && route.requiredScopes ? route.requiredScopes.join(", ") : "";
         if(route) {
             route.headerRules.forEach(addHeaderRule);
         }
@@ -630,7 +651,9 @@
             idempotencyEnabled: elements.routeIdempotency.checked,
             active: elements.routeActive.checked,
             allowedMethods: methods,
-            headerRules: headerRules
+            headerRules: headerRules,
+            authMode: elements.routeAuthMode.value,
+            requiredScopes: splitList(elements.routeRequiredScopes.value)
         };
         var submit = event.submitter;
         setButtonLoading(submit, true, "Saving...");
@@ -743,6 +766,106 @@
         finally {
             setButtonLoading(submit, false, "Save name");
         }
+    }
+
+    async function loadApiKeys(render) {
+        state.apiKeys = await api("/api/tenant/api-keys");
+        if(render !== false) {
+            renderApiKeys();
+        }
+    }
+
+    function renderApiKeys() {
+        var statusClass = { ACTIVE: "status-active", EXPIRED: "status-inactive", REVOKED: "status-suspended" };
+        elements.apiKeysTableBody.innerHTML = state.apiKeys.map(function(key) {
+            var scopes = key.scopes.length ? key.scopes.map(function(scope) {
+                return '<span class="policy-tag">' + escapeHtml(scope) + '</span>';
+            }).join("") : '<span class="cell-secondary">None</span>';
+            return '<tr>' +
+                '<td><div class="cell-primary"><strong>' + escapeHtml(key.name) + '</strong><small>hk_' + escapeHtml(key.keyPrefix) + '_…</small></div></td>' +
+                '<td><div class="policy-tags">' + scopes + '</div></td>' +
+                '<td><span class="status ' + (statusClass[key.status] || "status-inactive") + '">' + escapeHtml(key.status) + '</span></td>' +
+                '<td class="cell-secondary">' + (key.expiresAt ? formatDateTime(key.expiresAt) : "Never") + '</td>' +
+                '<td class="cell-secondary">' + formatDateTime(key.createdAt) + '</td>' +
+                '<td class="align-right"><div class="row-actions">' +
+                (key.status === "REVOKED" ? "" : '<button class="row-action danger" data-action="revoke" data-id="' + key.id + '">Revoke</button>') +
+                '</div></td></tr>';
+        }).join("");
+        elements.apiKeysEmpty.classList.toggle("hidden", state.apiKeys.length !== 0);
+        elements.apiKeysTableBody.closest(".table-scroll").classList.toggle("hidden", state.apiKeys.length === 0);
+    }
+
+    function handleApiKeyAction(event) {
+        var button = event.target.closest("button[data-action]");
+        if(!button) {
+            return;
+        }
+        var key = findById(state.apiKeys, button.dataset.id);
+        if(key && button.dataset.action === "revoke") {
+            revokeApiKey(key);
+        }
+    }
+
+    function openApiKeyDialog() {
+        elements.apiKeyForm.reset();
+        elements.apiKeyDialog.showModal();
+        setTimeout(function() { elements.apiKeyName.focus(); }, 30);
+    }
+
+    async function saveApiKey(event) {
+        event.preventDefault();
+        var body = {
+            name: elements.apiKeyName.value.trim(),
+            scopes: splitList(elements.apiKeyScopes.value),
+            expiresInDays: elements.apiKeyExpiresInDays.value ? Number(elements.apiKeyExpiresInDays.value) : null
+        };
+        var submit = event.submitter;
+        setButtonLoading(submit, true, "Creating...");
+        try {
+            var created = await api("/api/tenant/api-keys", { method: "POST", body: body });
+            elements.apiKeyDialog.close();
+            elements.apiKeyCreatedValue.value = created.key;
+            elements.apiKeyCreatedDialog.showModal();
+            elements.apiKeyCreatedValue.select();
+            await loadApiKeys();
+        }
+        catch(error) {
+            toast("Could not create API key", error.message, true);
+        }
+        finally {
+            setButtonLoading(submit, false);
+        }
+    }
+
+    async function copyApiKey() {
+        try {
+            await navigator.clipboard.writeText(elements.apiKeyCreatedValue.value);
+            toast("Copied", "The API key is on your clipboard.");
+        }
+        catch(error) {
+            elements.apiKeyCreatedValue.select();
+            toast("Copy it manually", "The browser blocked clipboard access; the key is selected.", true);
+        }
+    }
+
+    async function revokeApiKey(key) {
+        if(!window.confirm("Revoke " + key.name + "? Clients using it will get 401 within seconds. This cannot be undone.")) {
+            return;
+        }
+        try {
+            await api("/api/tenant/api-keys/" + key.id, { method: "DELETE" });
+            await loadApiKeys();
+            toast("API key revoked", key.name + " can no longer call your routes.");
+        }
+        catch(error) {
+            toast("Could not revoke API key", error.message, true);
+        }
+    }
+
+    function splitList(value) {
+        return value.split(",").map(function(item) {
+            return item.trim();
+        }).filter(Boolean);
     }
 
     async function loadAudits(render) {

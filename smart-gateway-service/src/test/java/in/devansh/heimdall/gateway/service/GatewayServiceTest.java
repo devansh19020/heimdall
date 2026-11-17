@@ -11,14 +11,20 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
+import in.devansh.heimdall.gateway.auth.ApiKeyRegistry;
+import in.devansh.heimdall.gateway.auth.RouteAuthorizer;
+import in.devansh.heimdall.gateway.dto.GatewayApiKey;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
 import in.devansh.heimdall.gateway.exception.GatewayException;
 import in.devansh.heimdall.gateway.exception.GatewayPolicyException;
@@ -38,6 +44,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class GatewayServiceTest {
@@ -49,7 +56,10 @@ class GatewayServiceTest {
     private final RateLimitService rateLimitService = mock(RateLimitService.class);
     private final ProxyClient proxyClient = mock(ProxyClient.class);
 
-    private final GatewayService gatewayService = new GatewayService(routeRegistry, rateLimitService,
+    private final ApiKeyRegistry apiKeyRegistry = new ApiKeyRegistry();
+
+    private final GatewayService gatewayService = new GatewayService(routeRegistry,
+            new RouteAuthorizer(apiKeyRegistry), rateLimitService,
             new GatewayErrorResponder(JsonMapper.builder().build()), new TargetUriResolver(),
             new TargetAddressPolicy(properties), new HeaderPolicy(), new RequestBodyReader(properties),
             proxyClient, properties);
@@ -66,6 +76,63 @@ class GatewayServiceTest {
 
         when(rateLimitService.check(any(GatewayRoute.class), anyString()))
                 .thenReturn(new RateLimitResult(true, 10, 9, 60));
+    }
+
+    @Test
+    void apiKeyRouteWithoutKeyIs401WithChallengeAndNeverReachesTheTarget() {
+        apiKeyRoute();
+
+        MockHttpServletRequest request = request("GET", "/acme/orders/1");
+        ResponseEntity<byte[]> response = gatewayService.handle(request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(response.getHeaders().getFirst("WWW-Authenticate")).isEqualTo("ApiKey header=\"X-API-Key\"");
+        assertThat(request.getAttribute(GatewayRequestAttributes.OUTCOME)).isEqualTo("API_KEY_MISSING");
+        verifyNoInteractions(proxyClient, rateLimitService);
+    }
+
+    @Test
+    void verifiedKeyIsRateLimitedByKeyNotByIp() {
+        apiKeyRoute();
+        String key = "hk_AbCdEfGh1234_" + "s".repeat(40);
+        GatewayApiKey apiKey = new GatewayApiKey();
+        apiKey.setOrganizationId(1L);
+        apiKey.setKeyPrefix("AbCdEfGh1234");
+        apiKey.setKeyHash(HexFormat.of().formatHex(sha256(key)));
+        apiKeyRegistry.replaceAll(Collections.singletonList(apiKey));
+        when(proxyClient.forward(anyString(), any(URI.class), any(HttpHeaders.class), any(byte[].class),
+                any(Duration.class))).thenReturn(targetResponse(200, "ok"));
+
+        MockHttpServletRequest request = request("GET", "/acme/orders/1");
+        request.addHeader("X-API-Key", key);
+
+        assertThat(gatewayService.handle(request).getStatusCode()).isEqualTo(HttpStatus.OK);
+        verify(rateLimitService).check(any(GatewayRoute.class), eq("key:AbCdEfGh1234"));
+        assertThat(request.getAttribute(GatewayRequestAttributes.API_KEY_PREFIX)).isEqualTo("AbCdEfGh1234");
+    }
+
+    @Test
+    void anonymousClientsAreRateLimitedByIp() {
+        when(proxyClient.forward(anyString(), any(URI.class), any(HttpHeaders.class), any(byte[].class),
+                any(Duration.class))).thenReturn(targetResponse(200, "ok"));
+
+        gatewayService.handle(request("GET", "/acme/orders/1"));
+
+        verify(rateLimitService).check(any(GatewayRoute.class), eq("ip:203.0.113.7"));
+    }
+
+    private void apiKeyRoute() {
+        GatewayRoute route = routeRegistry.find("/acme/orders/1").get().getGatewayRoute();
+        route.setAuthMode("API_KEY");
+    }
+
+    private static byte[] sha256(String value) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        }
+        catch(NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 
     @Test

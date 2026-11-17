@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 import in.devansh.heimdall.management.entity.ApiRoute;
 import in.devansh.heimdall.management.entity.RouteHeaderRule;
@@ -29,6 +30,8 @@ public class RouteResponse {
     private Long configurationVersion;
     private Set<String> allowedMethods;
     private List<HeaderRuleResponse> headerRules;
+    private String authMode;
+    private Set<String> requiredScopes;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
@@ -42,6 +45,7 @@ public class RouteResponse {
                 route.getName(), route.getPathPattern(), route.getTargetBaseUrl(), route.getTargetPathPrefix(),
                 route.getRequestsPerMinute(), route.getResponseTimeoutMs(), route.isIdempotencyEnabled(),
                 route.isActive(), route.getConfigurationVersion(), route.getAllowedMethods(), rules,
+                route.getAuthMode().name(), new TreeSet<String>(route.getRequiredScopes()),
                 route.getCreatedAt(), route.getUpdatedAt());
     }
 }

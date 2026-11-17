@@ -5,6 +5,8 @@ import jakarta.persistence.CollectionTable;
 import jakarta.persistence.Column;
 import jakarta.persistence.ElementCollection;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -59,4 +61,14 @@ public class ApiRoute {
 
     @OneToMany(mappedBy = "route", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<RouteHeaderRule> headerRules = new ArrayList<RouteHeaderRule>();
+
+    @Enumerated(EnumType.STRING)
+    private RouteAuthMode authMode = RouteAuthMode.NONE;
+
+    /** Scopes an API key must all carry to call this route (only with authMode API_KEY). */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "route_required_scopes",
+            joinColumns = @JoinColumn(name = "route_pk"))
+    @Column(name = "scope")
+    private Set<String> requiredScopes = new HashSet<String>();
 }

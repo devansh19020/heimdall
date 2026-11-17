@@ -25,12 +25,17 @@ import org.testcontainers.utility.DockerImageName;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import in.devansh.heimdall.gateway.client.ManagementApiClient;
+import in.devansh.heimdall.gateway.dto.GatewayApiKey;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
 import in.devansh.heimdall.gateway.dto.HeaderRule;
 import in.devansh.heimdall.gateway.service.GatewayConfigurationLoader;
@@ -63,6 +68,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SmartGatewayServiceApplicationTests {
 
     private static final String CORRELATION_ID = "test-correlation-0001";
+    private static final String ACME_KEY = "hk_AcmeReports1_" + "a".repeat(40);
+    private static final String ACME_KEY_WITHOUT_SCOPE = "hk_AcmeNoScope1_" + "b".repeat(40);
+    private static final String OTHER_TENANT_KEY = "hk_OtherTenant1_" + "c".repeat(40);
 
     private static final TestTarget TARGET = startTarget();
     private static final int CLOSED_PORT = closedPort();
@@ -113,6 +121,10 @@ class SmartGatewayServiceApplicationTests {
                 rule("RESPONSE", "REMOVE", "X-Upstream-Secret", null),
                 rule("RESPONSE", "ADD", "X-Gateway-Route", "orders")));
 
+        GatewayRoute secured = route("secured", "/acme/reports/**", target, "/reports", null, 2000, "GET");
+        secured.setAuthMode("API_KEY");
+        secured.setRequiredScopes(new HashSet<String>(Arrays.asList("reports:read")));
+
         List<GatewayRoute> routes = Arrays.asList(
                 orders,
                 route("slow", "/acme/slow/**", target, "/slow", null, 300, "GET"),
@@ -120,9 +132,14 @@ class SmartGatewayServiceApplicationTests {
                 route("redirect", "/acme/redirect", target, "/redirect", null, 2000, "GET"),
                 route("limited", "/acme/limited/**", target, "/", 2, 2000, "GET"),
                 route("down", "/acme/down/**", "http://127.0.0.1:" + CLOSED_PORT, "/", null, 2000, "GET"),
-                route("blocked", "/acme/blocked/**", "http://127.0.0.1:1", "/", null, 2000, "GET"));
+                route("blocked", "/acme/blocked/**", "http://127.0.0.1:1", "/", null, 2000, "GET"),
+                secured);
 
         when(managementApiClient.fetchActiveRoutes()).thenReturn(routes);
+        when(managementApiClient.fetchActiveApiKeys()).thenReturn(Arrays.asList(
+                apiKey(ACME_KEY, 1L, "reports:read"),
+                apiKey(ACME_KEY_WITHOUT_SCOPE, 1L),
+                apiKey(OTHER_TENANT_KEY, 2L, "reports:read")));
         configurationLoader.refresh();
     }
 
@@ -234,6 +251,27 @@ class SmartGatewayServiceApplicationTests {
     }
 
     @Test
+    void apiKeyRoutesNeedAnActiveKeyOfTheTenantWithTheRequiredScope() throws Exception {
+        mockMvc.perform(get("/acme/reports/daily"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string("WWW-Authenticate", "ApiKey header=\"X-API-Key\""));
+
+        mockMvc.perform(get("/acme/reports/daily").header("X-API-Key", "hk_AcmeReports1_" + "z".repeat(40)))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/acme/reports/daily").header("X-API-Key", OTHER_TENANT_KEY))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/acme/reports/daily").header("X-API-Key", ACME_KEY_WITHOUT_SCOPE))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/acme/reports/daily").header("X-API-Key", ACME_KEY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.path").value("/reports/daily"))
+                .andExpect(jsonPath("$.headers['x-api-key']").doesNotExist());
+    }
+
+    @Test
     void configurationEventTriggersReload() throws Exception {
         Mockito.clearInvocations(managementApiClient);
 
@@ -264,6 +302,25 @@ class SmartGatewayServiceApplicationTests {
         route.setResponseTimeoutMs(timeoutMs);
         route.setAllowedMethods(new HashSet<String>(Arrays.asList(methods)));
         return route;
+    }
+
+    private static GatewayApiKey apiKey(String key, Long organizationId, String... scopes) {
+        GatewayApiKey apiKey = new GatewayApiKey();
+        apiKey.setOrganizationId(organizationId);
+        apiKey.setKeyPrefix(key.substring(3, 15));
+        apiKey.setKeyHash(sha256Hex(key));
+        apiKey.setScopes(new HashSet<String>(Arrays.asList(scopes)));
+        return apiKey;
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        }
+        catch(NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 
     private static HeaderRule rule(String direction, String action, String name, String value) {

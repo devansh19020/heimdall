@@ -7,6 +7,8 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import in.devansh.heimdall.gateway.auth.ApiKeyRegistry;
+import in.devansh.heimdall.gateway.dto.GatewayApiKey;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
 
 import java.util.List;
@@ -14,7 +16,7 @@ import java.util.List;
 import in.devansh.heimdall.gateway.client.ManagementApiClient;
 
 /**
- * Loads all active routes from API Management: at startup (failing startup if it can't),
+ * Loads all active routes and API keys from API Management: at startup (failing startup if it can't),
  * whenever a configuration event arrives, and periodically as a safety net for lost events.
  */
 @Component
@@ -24,12 +26,14 @@ public class GatewayConfigurationLoader implements ApplicationRunner {
 
     private final ManagementApiClient managementApiClient;
     private final RouteRegistry routeRegistry;
+    private final ApiKeyRegistry apiKeyRegistry;
 
     public GatewayConfigurationLoader(ManagementApiClient managementApiClient,
-                                      RouteRegistry routeRegistry) {
+                                      RouteRegistry routeRegistry, ApiKeyRegistry apiKeyRegistry) {
 
         this.managementApiClient = managementApiClient;
         this.routeRegistry = routeRegistry;
+        this.apiKeyRegistry = apiKeyRegistry;
     }
 
     @Override
@@ -40,14 +44,21 @@ public class GatewayConfigurationLoader implements ApplicationRunner {
     /** Serialized, so a Kafka-triggered and a scheduled reload never interleave. */
     public synchronized void refresh() {
         List<GatewayRoute> routes = managementApiClient.fetchActiveRoutes();
+        List<GatewayApiKey> apiKeys = managementApiClient.fetchActiveApiKeys();
 
+        // Never wipe the routing table or the keys because of an empty or unreadable response,
+        // and fetch both before swapping either, so a half-failed reload changes nothing.
         if(routes == null) {
-            // Never wipe the routing table because of an empty or unreadable response.
             throw new IllegalStateException("API Management returned no route list");
+        }
+        if(apiKeys == null) {
+            throw new IllegalStateException("API Management returned no API key list");
         }
 
         routeRegistry.replaceAll(routes);
-        log.info("Gateway configuration loaded: {} active routes", routes.size());
+        apiKeyRegistry.replaceAll(apiKeys);
+        log.info("Gateway configuration loaded: {} active routes, {} active API keys",
+                routes.size(), apiKeys.size());
     }
 
     @Scheduled(fixedDelayString = "${gateway.config.refresh-interval-ms}",
@@ -57,7 +68,7 @@ public class GatewayConfigurationLoader implements ApplicationRunner {
             refresh();
         }
         catch(RuntimeException exception) {
-            log.warn("Periodic configuration refresh failed, keeping current routes: {}", exception.getMessage());
+            log.warn("Periodic configuration refresh failed, keeping current routes and keys: {}", exception.getMessage());
         }
     }
 }

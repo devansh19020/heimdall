@@ -35,11 +35,12 @@ public class AccessLogFilter extends OncePerRequestFilter {
         finally {
             long durationMs = (System.nanoTime() - startedAt) / 1_000_000;
 
-            log.info("{} {} -> {} outcome={} org={} route={} {}ms",
+            log.info("{} {} -> {} outcome={} org={} route={} key={} {}ms",
                     request.getMethod(), request.getRequestURI(), response.getStatus(),
                     attribute(request, GatewayRequestAttributes.OUTCOME),
                     attribute(request, GatewayRequestAttributes.ORGANIZATION_ID),
                     attribute(request, GatewayRequestAttributes.ROUTE_ID),
+                    attribute(request, GatewayRequestAttributes.API_KEY_PREFIX),
                     durationMs);
         }
     }

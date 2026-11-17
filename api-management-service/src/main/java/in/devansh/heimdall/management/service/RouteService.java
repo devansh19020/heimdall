@@ -26,6 +26,7 @@ import in.devansh.heimdall.management.entity.ApiRoute;
 import in.devansh.heimdall.management.entity.ControlPlaneAuditRecord;
 import in.devansh.heimdall.management.entity.Organization;
 import in.devansh.heimdall.management.entity.OrganizationStatus;
+import in.devansh.heimdall.management.entity.RouteAuthMode;
 import in.devansh.heimdall.management.entity.RouteConfigurationVersion;
 import in.devansh.heimdall.management.entity.RouteHeaderRule;
 import in.devansh.heimdall.management.event.GatewayConfigurationEventService;
@@ -219,6 +220,9 @@ public class RouteService {
         route.setActive(request.isActive());
         route.setUpdatedAt(LocalDateTime.now());
         route.setAllowedMethods(normalizeMethods(request.getAllowedMethods()));
+        route.setAuthMode(request.getAuthMode());
+        route.getRequiredScopes().clear();
+        route.getRequiredScopes().addAll(request.getRequiredScopes());
 
         route.getHeaderRules().clear();
         for(HeaderRuleRequest ruleRequest : request.getHeaderRules()) {
@@ -253,6 +257,10 @@ public class RouteService {
         normalizeMethods(request.getAllowedMethods());
 
         headerRuleValidator.validate(request.getHeaderRules());
+
+        if(request.getAuthMode() == RouteAuthMode.NONE && !request.getRequiredScopes().isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "requiredScopes need authMode API_KEY");
+        }
     }
 
     /**

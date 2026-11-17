@@ -10,6 +10,7 @@ import org.springframework.web.client.RestClient;
 import java.time.Instant;
 import java.util.List;
 
+import in.devansh.heimdall.gateway.dto.GatewayApiKey;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
 import in.devansh.heimdall.gateway.dto.LoginRequest;
 import in.devansh.heimdall.gateway.dto.LoginResponse;
@@ -32,16 +33,24 @@ public class ManagementApiClient {
     }
 
     public List<GatewayRoute> fetchActiveRoutes() {
+        return get("/api/gateway/routes", new ParameterizedTypeReference<List<GatewayRoute>>() { });
+    }
+
+    public List<GatewayApiKey> fetchActiveApiKeys() {
+        return get("/api/gateway/api-keys", new ParameterizedTypeReference<List<GatewayApiKey>>() { });
+    }
+
+    private <T> T get(String uri, ParameterizedTypeReference<T> type) {
         ensureToken();
         try {
-            return requestRoutes();
+            return request(uri, type);
         }
         catch(HttpClientErrorException exception) {
             if(exception.getStatusCode() != HttpStatus.UNAUTHORIZED) {
                 throw exception;
             }
             authenticate();
-            return requestRoutes();
+            return request(uri, type);
         }
     }
 
@@ -68,11 +77,11 @@ public class ManagementApiClient {
         expiresAt = Instant.now().plusSeconds(response.getExpiresInSeconds());
     }
 
-    private List<GatewayRoute> requestRoutes() {
+    private <T> T request(String uri, ParameterizedTypeReference<T> type) {
         return restClient.get()
-                .uri("/api/gateway/routes")
+                .uri(uri)
                 .header("Authorization", "Bearer " + token)
                 .retrieve()
-                .body(new ParameterizedTypeReference<List<GatewayRoute>>() { });
+                .body(type);
     }
 }
