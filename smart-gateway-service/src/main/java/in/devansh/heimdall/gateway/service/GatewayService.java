@@ -5,6 +5,10 @@ import in.devansh.heimdall.gateway.dto.GatewayApiKey;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
 import in.devansh.heimdall.gateway.exception.GatewayException;
 import in.devansh.heimdall.gateway.filter.CorrelationIdFilter;
+import in.devansh.heimdall.gateway.idempotency.IdempotencyDecision;
+import in.devansh.heimdall.gateway.idempotency.IdempotencyLock;
+import in.devansh.heimdall.gateway.idempotency.IdempotencyService;
+import in.devansh.heimdall.gateway.idempotency.StoredResponse;
 import in.devansh.heimdall.gateway.filter.GatewayRequestAttributes;
 import in.devansh.heimdall.gateway.model.CompiledRoute;
 import in.devansh.heimdall.gateway.model.RateLimitResult;
@@ -24,6 +28,8 @@ import org.springframework.stereotype.Service;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -39,6 +45,7 @@ public class GatewayService {
     private final RouteRegistry routeRegistry;
     private final RouteAuthorizer routeAuthorizer;
     private final RateLimitService rateLimitService;
+    private final IdempotencyService idempotencyService;
     private final GatewayErrorResponder errorResponder;
     private final TargetUriResolver targetUriResolver;
     private final TargetAddressPolicy targetAddressPolicy;
@@ -48,7 +55,7 @@ public class GatewayService {
     private final ProxyProperties proxyProperties;
 
     public GatewayService(RouteRegistry routeRegistry, RouteAuthorizer routeAuthorizer,
-                          RateLimitService rateLimitService,
+                          RateLimitService rateLimitService, IdempotencyService idempotencyService,
                           GatewayErrorResponder errorResponder, TargetUriResolver targetUriResolver,
                           TargetAddressPolicy targetAddressPolicy, HeaderPolicy headerPolicy,
                           RequestBodyReader requestBodyReader, ProxyClient proxyClient,
@@ -56,6 +63,7 @@ public class GatewayService {
         this.routeRegistry = routeRegistry;
         this.routeAuthorizer = routeAuthorizer;
         this.rateLimitService = rateLimitService;
+        this.idempotencyService = idempotencyService;
         this.errorResponder = errorResponder;
         this.targetUriResolver = targetUriResolver;
         this.targetAddressPolicy = targetAddressPolicy;
@@ -69,6 +77,8 @@ public class GatewayService {
         String outcome = "GATEWAY_ERROR";
         GatewayRoute route = null;
         HttpHeaders policyHeaders = new HttpHeaders();
+        IdempotencyLock idempotencyLock = null;
+        boolean forwarded = false;
 
         String correlationId = CorrelationIdFilter.get(request);
 
@@ -119,22 +129,33 @@ public class GatewayService {
                         correlationId, policyHeaders);
             }
 
-            // Idempotency Check (Phase 3)
-            if(route.isIdempotencyEnabled() && "POST".equals(request.getMethod())) {
-                //idempotencyService.
+            byte[] body = requestBodyReader.read(request);
+
+            IdempotencyDecision idempotency = idempotencyService.begin(route, client, request, path, body);
+            if(idempotency != null && idempotency.isReplay()) {
+                outcome = "IDEMPOTENT_REPLAY";
+
+                return replay(idempotency.getReplay(), policyHeaders);
             }
+            idempotencyLock = idempotency == null ? null : idempotency.getLock();
 
             // Forwarding
             URI target = targetUriResolver.resolve(compiledRoute, path, request.getQueryString());
             targetAddressPolicy.check(target);
 
-            byte[] body = requestBodyReader.read(request);
             HttpHeaders requestHeaders = headerPolicy.requestHeaders(request, route, correlationId);
 
+            forwarded = true;
             TargetResponse targetResponse = proxyClient.forward(request.getMethod(), target,
                     requestHeaders, body, timeout(route));
 
             HttpHeaders responseHeaders = headerPolicy.responseHeaders(targetResponse.getHeaders(), route);
+
+            if(idempotencyLock != null) {
+                idempotencyService.complete(idempotencyLock, targetResponse.getStatus(), responseHeaders,
+                        targetResponse.getBody());
+                idempotencyLock = null;
+            }
             // The gateway's rate-limit headers replace any the target sent.
             policyHeaders.forEach((name, values) -> {
                 responseHeaders.remove(name);
@@ -154,6 +175,12 @@ public class GatewayService {
                     correlationId, policyHeaders);
         }
         finally {
+            // Nothing reached the target, so the key can safely be used again. Once a request was
+            // sent, its claim is left to expire: the target may or may not have acted on it.
+            if(idempotencyLock != null && !forwarded) {
+                idempotencyService.release(idempotencyLock);
+            }
+
             request.setAttribute(GatewayRequestAttributes.OUTCOME, outcome);
             if(route != null) {
                 request.setAttribute(GatewayRequestAttributes.ROUTE_ID, route.getRouteId());
@@ -163,6 +190,20 @@ public class GatewayService {
     }
 
     /** The route's timeout, capped at gateway.proxy.max-response-timeout. */
+    private static ResponseEntity<byte[]> replay(StoredResponse stored, HttpHeaders policyHeaders) {
+        HttpHeaders headers = new HttpHeaders();
+        for(Map.Entry<String, List<String>> header : stored.getHeaders().entrySet()) {
+            headers.addAll(header.getKey(), header.getValue());
+        }
+        policyHeaders.forEach((name, values) -> {
+            headers.remove(name);
+            headers.addAll(name, values);
+        });
+        headers.set(IdempotencyService.REPLAYED_HEADER, "true");
+
+        return ResponseEntity.status(stored.getStatus()).headers(headers).body(stored.getBody());
+    }
+
     private GatewayApiKey authorize(GatewayRoute route, HttpServletRequest request, HttpHeaders policyHeaders) {
         try {
             return routeAuthorizer.authorize(route, request);

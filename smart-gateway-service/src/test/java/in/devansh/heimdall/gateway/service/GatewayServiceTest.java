@@ -29,6 +29,10 @@ import in.devansh.heimdall.gateway.dto.GatewayRoute;
 import in.devansh.heimdall.gateway.exception.GatewayException;
 import in.devansh.heimdall.gateway.exception.GatewayPolicyException;
 import in.devansh.heimdall.gateway.filter.GatewayRequestAttributes;
+import in.devansh.heimdall.gateway.idempotency.IdempotencyDecision;
+import in.devansh.heimdall.gateway.idempotency.IdempotencyLock;
+import in.devansh.heimdall.gateway.idempotency.IdempotencyService;
+import in.devansh.heimdall.gateway.idempotency.StoredResponse;
 import in.devansh.heimdall.gateway.model.RateLimitResult;
 import in.devansh.heimdall.gateway.proxy.HeaderPolicy;
 import in.devansh.heimdall.gateway.proxy.ProxyClient;
@@ -40,9 +44,11 @@ import in.devansh.heimdall.gateway.proxy.TargetUriResolver;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -55,11 +61,12 @@ class GatewayServiceTest {
     private final RouteRegistry routeRegistry = new RouteRegistry();
     private final RateLimitService rateLimitService = mock(RateLimitService.class);
     private final ProxyClient proxyClient = mock(ProxyClient.class);
+    private final IdempotencyService idempotencyService = mock(IdempotencyService.class);
 
     private final ApiKeyRegistry apiKeyRegistry = new ApiKeyRegistry();
 
     private final GatewayService gatewayService = new GatewayService(routeRegistry,
-            new RouteAuthorizer(apiKeyRegistry), rateLimitService,
+            new RouteAuthorizer(apiKeyRegistry), rateLimitService, idempotencyService,
             new GatewayErrorResponder(JsonMapper.builder().build()), new TargetUriResolver(),
             new TargetAddressPolicy(properties), new HeaderPolicy(), new RequestBodyReader(properties),
             proxyClient, properties);
@@ -119,6 +126,71 @@ class GatewayServiceTest {
         gatewayService.handle(request("GET", "/acme/orders/1"));
 
         verify(rateLimitService).check(any(GatewayRoute.class), eq("ip:203.0.113.7"));
+    }
+
+    @Test
+    void storedResponseIsReplayedWithoutCallingTheTarget() {
+        StoredResponse stored = new StoredResponse();
+        stored.setStatus(201);
+        stored.getHeaders().put("Content-Type", Collections.singletonList("application/json"));
+        stored.setBody("{\"id\":42}".getBytes(StandardCharsets.UTF_8));
+        stored.setBodyStored(true);
+        when(idempotencyService.begin(any(), anyString(), any(), anyString(), any()))
+                .thenReturn(IdempotencyDecision.replay(stored));
+
+        MockHttpServletRequest request = request("POST", "/acme/orders/1");
+        ResponseEntity<byte[]> response = gatewayService.handle(request);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(201);
+        assertThat(new String(response.getBody(), StandardCharsets.UTF_8)).isEqualTo("{\"id\":42}");
+        assertThat(response.getHeaders().getFirst("Idempotent-Replayed")).isEqualTo("true");
+        assertThat(response.getHeaders().getFirst("X-RateLimit-Remaining")).isEqualTo("9");
+        assertThat(request.getAttribute(GatewayRequestAttributes.OUTCOME)).isEqualTo("IDEMPOTENT_REPLAY");
+        verifyNoInteractions(proxyClient);
+    }
+
+    @Test
+    void targetResponseIsStoredForTheClaimedKey() {
+        IdempotencyLock lock = new IdempotencyLock("k", "t");
+        when(idempotencyService.begin(any(), anyString(), any(), anyString(), any()))
+                .thenReturn(IdempotencyDecision.proceed(lock));
+        when(proxyClient.forward(anyString(), any(URI.class), any(HttpHeaders.class), any(byte[].class),
+                any(Duration.class))).thenReturn(targetResponse(201, "created"));
+
+        gatewayService.handle(request("POST", "/acme/orders/1"));
+
+        verify(idempotencyService).complete(eq(lock), eq(201), any(HttpHeaders.class), any(byte[].class));
+        verify(idempotencyService, never()).release(any());
+    }
+
+    @Test
+    void claimIsReleasedWhenTheRequestFailsBeforeReachingTheTarget() {
+        routeRegistry.find("/acme/orders/1").get().getGatewayRoute().setTargetBaseUrl("http://127.0.0.1:9");
+        IdempotencyLock lock = new IdempotencyLock("k", "t");
+        when(idempotencyService.begin(any(), anyString(), any(), anyString(), any()))
+                .thenReturn(IdempotencyDecision.proceed(lock));
+
+        ResponseEntity<byte[]> response = gatewayService.handle(request("POST", "/acme/orders/1"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+        verify(idempotencyService).release(lock);
+        verifyNoInteractions(proxyClient);
+    }
+
+    @Test
+    void claimIsKeptWhenTheOutcomeAtTheTargetIsUnknown() {
+        IdempotencyLock lock = new IdempotencyLock("k", "t");
+        when(idempotencyService.begin(any(), anyString(), any(), anyString(), any()))
+                .thenReturn(IdempotencyDecision.proceed(lock));
+        when(proxyClient.forward(anyString(), any(URI.class), any(HttpHeaders.class), any(byte[].class),
+                any(Duration.class))).thenThrow(new GatewayException(HttpStatus.GATEWAY_TIMEOUT,
+                "The target did not respond in time", "TARGET_TIMEOUT"));
+
+        assertThat(gatewayService.handle(request("POST", "/acme/orders/1")).getStatusCode())
+                .isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
+
+        verify(idempotencyService, never()).release(any());
+        verify(idempotencyService, never()).complete(any(), anyInt(), any(), any());
     }
 
     private void apiKeyRoute() {

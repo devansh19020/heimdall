@@ -280,7 +280,7 @@
                 <label class="field"><span>Requests / minute</span><input id="routeRequestsPerMinute" type="number" min="1" placeholder="100"></label>
                 <label class="field"><span>Timeout (ms)</span><input id="routeResponseTimeout" type="number" min="1" value="3000" required></label>
                 <label class="field"><span>Allowed methods</span><input id="routeAllowedMethods" placeholder="GET, POST" required><small>Comma-separated.</small></label>
-                <label class="switch-row"><span><strong>Idempotency</strong><small>Protect duplicate operations.</small></span><input id="routeIdempotency" type="checkbox"></label>
+                <label class="switch-row"><span><strong>Idempotency</strong><small>POSTs need an Idempotency-Key header; retries get the first response.</small></span><input id="routeIdempotency" type="checkbox"></label>
                 <label class="switch-row"><span><strong>Active</strong><small>Expose after saving.</small></span><input id="routeActive" type="checkbox"></label>
             </div>
         </div>

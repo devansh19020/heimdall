@@ -13,7 +13,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A tiny HTTP server standing in for a tenant's backend.
@@ -25,12 +27,13 @@ import java.util.concurrent.Executors;
  *   anything else  answers 200 with JSON describing the request it received
  *
  * Every response carries X-Upstream-Secret and X-Correlation-ID headers, so tests can check
- * what the gateway relays.
+ * what the gateway relays. {@link #requestCount(String)} tells how often a path was reached.
  */
 public final class TestTarget implements AutoCloseable {
 
     private final HttpServer server;
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
+    private final Map<String, AtomicInteger> requestCounts = new ConcurrentHashMap<String, AtomicInteger>();
 
     public TestTarget() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -47,6 +50,12 @@ public final class TestTarget implements AutoCloseable {
         return "http://127.0.0.1:" + port();
     }
 
+    /** How many requests reached this raw path. */
+    public int requestCount(String path) {
+        AtomicInteger count = requestCounts.get(path);
+        return count == null ? 0 : count.get();
+    }
+
     /** A local port with nothing listening on it. */
     public static int closedPort() throws IOException {
         try(ServerSocket socket = new ServerSocket(0)) {
@@ -58,6 +67,7 @@ public final class TestTarget implements AutoCloseable {
         try(exchange) {
             byte[] requestBody = exchange.getRequestBody().readAllBytes();
             String path = exchange.getRequestURI().getRawPath();
+            requestCounts.computeIfAbsent(path, key -> new AtomicInteger()).incrementAndGet();
 
             exchange.getResponseHeaders().add("X-Upstream-Secret", "s3cr3t");
             exchange.getResponseHeaders().add("X-Correlation-ID", "target-generated-id");

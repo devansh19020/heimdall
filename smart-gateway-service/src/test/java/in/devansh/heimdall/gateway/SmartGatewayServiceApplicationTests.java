@@ -32,6 +32,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import in.devansh.heimdall.gateway.client.ManagementApiClient;
@@ -125,6 +126,9 @@ class SmartGatewayServiceApplicationTests {
         secured.setAuthMode("API_KEY");
         secured.setRequiredScopes(new HashSet<String>(Arrays.asList("reports:read")));
 
+        GatewayRoute payments = route("payments", "/acme/payments/**", target, "/payments", null, 2000, "POST");
+        payments.setIdempotencyEnabled(true);
+
         List<GatewayRoute> routes = Arrays.asList(
                 orders,
                 route("slow", "/acme/slow/**", target, "/slow", null, 300, "GET"),
@@ -133,7 +137,8 @@ class SmartGatewayServiceApplicationTests {
                 route("limited", "/acme/limited/**", target, "/", 2, 2000, "GET"),
                 route("down", "/acme/down/**", "http://127.0.0.1:" + CLOSED_PORT, "/", null, 2000, "GET"),
                 route("blocked", "/acme/blocked/**", "http://127.0.0.1:1", "/", null, 2000, "GET"),
-                secured);
+                secured,
+                payments);
 
         when(managementApiClient.fetchActiveRoutes()).thenReturn(routes);
         when(managementApiClient.fetchActiveApiKeys()).thenReturn(Arrays.asList(
@@ -269,6 +274,47 @@ class SmartGatewayServiceApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.path").value("/reports/daily"))
                 .andExpect(jsonPath("$.headers['x-api-key']").doesNotExist());
+    }
+
+    @Test
+    void retriedPostIsReplayedAndReachesTheTargetOnlyOnce() throws Exception {
+        String idempotencyKey = UUID.randomUUID().toString();
+
+        String first = mockMvc.perform(post("/acme/payments/charge")
+                        .header("Idempotency-Key", idempotencyKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":500}"))
+                .andExpect(status().isOk())
+                .andExpect(header().doesNotExist("Idempotent-Replayed"))
+                .andExpect(jsonPath("$.headers['idempotency-key']").value(idempotencyKey))
+                .andReturn().getResponse().getContentAsString();
+
+        String replayed = mockMvc.perform(post("/acme/payments/charge")
+                        .header("Idempotency-Key", idempotencyKey)
+                        .header("X-Correlation-ID", "retry-correlation-01")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":500}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Idempotent-Replayed", "true"))
+                .andExpect(header().stringValues("X-Correlation-ID", "retry-correlation-01"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(replayed).isEqualTo(first);
+        assertThat(TARGET.requestCount("/payments/charge")).isEqualTo(1);
+
+        mockMvc.perform(post("/acme/payments/charge")
+                        .header("Idempotency-Key", idempotencyKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":900}"))
+                .andExpect(status().isUnprocessableContent());
+
+        mockMvc.perform(post("/acme/payments/charge")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":500}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("This route requires an Idempotency-Key header on POST requests"));
+
+        assertThat(TARGET.requestCount("/payments/charge")).isEqualTo(1);
     }
 
     @Test
