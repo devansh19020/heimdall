@@ -7,15 +7,22 @@ import jakarta.servlet.http.HttpServletResponse;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.time.Instant;
+import java.util.UUID;
+
+import in.devansh.heimdall.gateway.analytics.AccessEvent;
+import in.devansh.heimdall.gateway.analytics.AccessEventPublisher;
 
 /**
- * Logs one line per request: method, path, status, gateway outcome, route and duration.
+ * Logs one line per request: method, path, status, gateway outcome, route and duration, and
+ * publishes the same facts as an access event for analytics.
  * Runs inside CorrelationIdFilter, so each line carries the correlation ID through the MDC.
  */
 @Component
@@ -23,6 +30,15 @@ import java.io.IOException;
 public class AccessLogFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger("gateway.access");
+
+    private final AccessEventPublisher accessEventPublisher;
+    private final String gatewayInstanceId;
+
+    public AccessLogFilter(AccessEventPublisher accessEventPublisher,
+                           @Value("${gateway.instance-id}") String gatewayInstanceId) {
+        this.accessEventPublisher = accessEventPublisher;
+        this.gatewayInstanceId = gatewayInstanceId;
+    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
@@ -42,7 +58,33 @@ public class AccessLogFilter extends OncePerRequestFilter {
                     attribute(request, GatewayRequestAttributes.ROUTE_ID),
                     attribute(request, GatewayRequestAttributes.API_KEY_PREFIX),
                     durationMs);
+
+            // Only requests that matched a tenant's route are tenant usage; unmatched traffic
+            // (scanners, typos) stays in the log and out of analytics.
+            Object organizationId = request.getAttribute(GatewayRequestAttributes.ORGANIZATION_ID);
+            if(organizationId instanceof Long) {
+                accessEventPublisher.publish(event(request, response, (Long) organizationId, durationMs));
+            }
         }
+    }
+
+    private AccessEvent event(HttpServletRequest request, HttpServletResponse response,
+                              Long organizationId, long durationMs) {
+        AccessEvent event = new AccessEvent();
+        event.setEventId(UUID.randomUUID().toString());
+        event.setOccurredAt(Instant.now());
+        event.setGatewayInstanceId(gatewayInstanceId);
+        event.setCorrelationId((String) request.getAttribute(GatewayRequestAttributes.CORRELATION_ID));
+        event.setOrganizationId(organizationId);
+        event.setRouteId((String) request.getAttribute(GatewayRequestAttributes.ROUTE_ID));
+        event.setMethod(request.getMethod());
+        event.setPath(request.getRequestURI());
+        event.setStatus(response.getStatus());
+        event.setOutcome((String) request.getAttribute(GatewayRequestAttributes.OUTCOME));
+        event.setLatencyMs(durationMs);
+        event.setApiKeyPrefix((String) request.getAttribute(GatewayRequestAttributes.API_KEY_PREFIX));
+        event.setClientIp(request.getRemoteAddr());
+        return event;
     }
 
     private static Object attribute(HttpServletRequest request, String name) {

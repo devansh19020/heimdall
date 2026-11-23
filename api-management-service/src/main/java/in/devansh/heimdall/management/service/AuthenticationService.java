@@ -20,7 +20,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -80,9 +81,16 @@ public class AuthenticationService {
         Long organizationId = user.getOrganization() == null ? null : user.getOrganization().getId();
         long expirationSeconds = jwtProperties.getExpirationSeconds();
 
+        // Admins also read usage analytics; the gateway's service account only talks to management.
+        List<String> audience = new ArrayList<String>();
+        audience.add(jwtProperties.getAudience());
+        if(!"GATEWAY_SERVICE".equals(role)) {
+            audience.add(jwtProperties.getAnalyticsAudience());
+        }
+
         JwtClaimsSet.Builder claims = JwtClaimsSet.builder()
                 .issuer(jwtProperties.getIssuer())
-                .audience(Collections.singletonList(jwtProperties.getAudience()))
+                .audience(audience)
                 .issuedAt(issuedAt)
                 .expiresAt(issuedAt.plusSeconds(expirationSeconds))
                 .subject(user.getUsername())

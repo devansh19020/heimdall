@@ -1,5 +1,6 @@
 package in.devansh.heimdall.management;
 
+import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
@@ -15,7 +16,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Collections;
+import java.util.List;
 
 import in.devansh.heimdall.management.repository.ManagementUserRepository;
 
@@ -133,6 +136,22 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"Health Org\",\"slug\":\"health\"}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void onlyAdminTokensCarryTheAnalyticsAudience() throws Exception {
+        assertThat(audience(platformToken())).containsExactly("heimdall-management", "heimdall-analytics");
+        assertThat(audience(login("gateway-service", "test-gateway-service-password")))
+                .containsExactly("heimdall-management");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> audience(String token) {
+        String payload = new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]),
+                StandardCharsets.UTF_8);
+        // A single audience may be encoded as a plain string.
+        Object audience = JsonPath.read(payload, "$.aud");
+        return audience instanceof String ? Collections.singletonList((String) audience) : (List<String>) audience;
     }
 
     // --- Correlation IDs (#6) ---

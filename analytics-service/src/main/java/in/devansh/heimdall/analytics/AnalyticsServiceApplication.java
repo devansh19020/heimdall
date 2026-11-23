@@ -2,9 +2,12 @@ package in.devansh.heimdall.analytics;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.boot.mongodb.autoconfigure.MongoAutoConfiguration;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 
-@SpringBootApplication(exclude = MongoAutoConfiguration.class)
+import in.devansh.heimdall.analytics.config.AnalyticsProperties;
+
+@SpringBootApplication
+@EnableConfigurationProperties(AnalyticsProperties.class)
 public class AnalyticsServiceApplication {
 
 	public static void main(String[] args) {

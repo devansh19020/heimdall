@@ -12,6 +12,10 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.header.Header;
+import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -28,7 +32,9 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -110,6 +116,9 @@ class SmartGatewayServiceApplicationTests {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private ConsumerFactory<String, String> consumerFactory;
 
     @BeforeEach
     void routes() {
@@ -315,6 +324,37 @@ class SmartGatewayServiceApplicationTests {
                 .andExpect(jsonPath("$.message").value("This route requires an Idempotency-Key header on POST requests"));
 
         assertThat(TARGET.requestCount("/payments/charge")).isEqualTo(1);
+    }
+
+    @Test
+    void matchedRequestsArePublishedAsAccessEventsWithoutTheQueryString() throws Exception {
+        mockMvc.perform(get("/acme/orders/77?token=secret").header("X-Correlation-ID", "access-event-test-01")
+                        .header("X-API-Key", "ignored-on-open-routes"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/nobody/here").header("X-Correlation-ID", "access-event-unmatched"))
+                .andExpect(status().isNotFound());
+
+        try(Consumer<String, String> consumer = consumerFactory.createConsumer("access-test-" + UUID.randomUUID(), null)) {
+            consumer.subscribe(Collections.singletonList("gateway-access-events"));
+
+            ConsumerRecord<String, String> found = null;
+            long deadline = System.currentTimeMillis() + 15000;
+            while(found == null && System.currentTimeMillis() < deadline) {
+                for(ConsumerRecord<String, String> record : consumer.poll(Duration.ofMillis(500))) {
+                    Header header = record.headers().lastHeader("X-Correlation-ID");
+                    String correlation = header == null ? null : new String(header.value(), StandardCharsets.UTF_8);
+                    assertThat(correlation).isNotEqualTo("access-event-unmatched");
+                    if("access-event-test-01".equals(correlation)) {
+                        found = record;
+                    }
+                }
+            }
+
+            assertThat(found).as("access event on the topic").isNotNull();
+            assertThat(found.key()).isEqualTo("1");
+            assertThat(found.value()).contains("\"routeId\":\"orders\"", "\"path\":\"/acme/orders/77\"",
+                    "\"status\":200", "\"outcome\":\"FORWARDED\"").doesNotContain("secret");
+        }
     }
 
     @Test

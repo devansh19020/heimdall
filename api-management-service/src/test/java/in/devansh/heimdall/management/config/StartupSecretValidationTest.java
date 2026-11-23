@@ -11,19 +11,19 @@ class StartupSecretValidationTest {
 
     @Test
     void jwtPropertiesAcceptStrongSecret() {
-        assertThatCode(() -> new JwtProperties(GOOD_SECRET, "issuer", "audience", 900))
+        assertThatCode(() -> new JwtProperties(GOOD_SECRET, "issuer", "audience", "analytics", 900))
                 .doesNotThrowAnyException();
     }
 
     @Test
     void jwtPropertiesRejectMissingShortOrPlaceholderSecrets() {
-        assertThatThrownBy(() -> new JwtProperties(null, "issuer", "audience", 900))
+        assertThatThrownBy(() -> new JwtProperties(null, "issuer", "audience", "analytics", 900))
                 .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> new JwtProperties("too-short", "issuer", "audience", 900))
+        assertThatThrownBy(() -> new JwtProperties("too-short", "issuer", "audience", "analytics", 900))
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> new JwtProperties("change-me-generate-with-openssl-rand-base64-48",
-                "issuer", "audience", 900)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> new JwtProperties(GOOD_SECRET, "issuer", "audience", 0))
+                "issuer", "audience", "analytics", 900)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> new JwtProperties(GOOD_SECRET, "issuer", "audience", "analytics", 0))
                 .isInstanceOf(IllegalStateException.class);
     }
 

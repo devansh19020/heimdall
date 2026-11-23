@@ -20,9 +20,14 @@ public class JwtProperties {
     private final String secret;
     private final String issuer;
     private final String audience;
+
+    /** Extra audience on admin tokens, so the analytics service accepts them. */
+    private final String analyticsAudience;
+
     private final long expirationSeconds;
 
-    public JwtProperties(String secret, String issuer, String audience, long expirationSeconds) {
+    public JwtProperties(String secret, String issuer, String audience, String analyticsAudience,
+                         long expirationSeconds) {
         if(secret == null || secret.trim().isEmpty()) {
             throw new IllegalStateException("security.jwt.secret is not set. " +
                     "Set GATEKEEPER_JWT_SECRET (see .env.example).");
@@ -35,8 +40,9 @@ public class JwtProperties {
             throw new IllegalStateException("security.jwt.secret still holds the placeholder " +
                     "from .env.example. Generate one with: openssl rand -base64 48");
         }
-        if(issuer == null || issuer.trim().isEmpty() || audience == null || audience.trim().isEmpty()) {
-            throw new IllegalStateException("security.jwt.issuer and security.jwt.audience must be set");
+        if(issuer == null || issuer.trim().isEmpty() || audience == null || audience.trim().isEmpty() ||
+                analyticsAudience == null || analyticsAudience.trim().isEmpty()) {
+            throw new IllegalStateException("security.jwt.issuer, audience and analytics-audience must be set");
         }
         if(expirationSeconds <= 0) {
             throw new IllegalStateException("security.jwt.expiration-seconds must be positive");
@@ -45,6 +51,7 @@ public class JwtProperties {
         this.secret = secret;
         this.issuer = issuer;
         this.audience = audience;
+        this.analyticsAudience = analyticsAudience;
         this.expirationSeconds = expirationSeconds;
     }
 }

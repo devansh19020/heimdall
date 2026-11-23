@@ -19,4 +19,10 @@ public class KafkaConfig {
 
         return TopicBuilder.name(topic).partitions(1).replicas(1).build();
     }
+
+    /** Keyed by organization; several partitions let analytics consume in parallel. */
+    @Bean
+    public NewTopic gatewayAccessEventTopic(@Value("${gateway.access-events.topic}") String topic) {
+        return TopicBuilder.name(topic).partitions(3).replicas(1).build();
+    }
 }
