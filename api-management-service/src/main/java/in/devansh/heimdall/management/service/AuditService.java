@@ -1,63 +1,62 @@
 package in.devansh.heimdall.management.service;
 
-import jakarta.servlet.http.HttpServletRequest;
-
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 
+import in.devansh.heimdall.management.audit.AuditEntry;
 import in.devansh.heimdall.management.entity.ControlPlaneAuditRecord;
-import in.devansh.heimdall.management.entity.Organization;
 import in.devansh.heimdall.management.repository.ControlPlaneAuditRecordRepository;
-import in.devansh.heimdall.management.web.CorrelationIdFilter;
+import in.devansh.heimdall.management.repository.OrganizationRepository;
 
+/** Stores audit entries. Called by AuditAspect; services annotate methods with @Audited instead. */
 @Service
 public class AuditService {
 
     private final ControlPlaneAuditRecordRepository auditRecordRepository;
+    private final OrganizationRepository organizationRepository;
 
-    public AuditService(ControlPlaneAuditRecordRepository auditRecordRepository) {
+    public AuditService(ControlPlaneAuditRecordRepository auditRecordRepository,
+                        OrganizationRepository organizationRepository) {
         this.auditRecordRepository = auditRecordRepository;
+        this.organizationRepository = organizationRepository;
     }
 
-    public void record(Organization organization, String action,
-                       String resourceType, String resourceId,
-                       long startedAt, String details) {
-
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-
-        String actor = authentication == null ? "system" : authentication.getName();
-
-        ControlPlaneAuditRecord record = new ControlPlaneAuditRecord();
-        record.setOrganization(organization);
-        record.setActor(actor);
-        record.setAction(action);
-        record.setResourceType(resourceType);
-        record.setResourceId(resourceId);
-        record.setCorrelationId(getCorrelationId());
-        record.setDurationMs((System.nanoTime() - startedAt) / 1000000);
-        record.setResult("SUCCESS");
-        record.setDetails(details);
-        record.setCreatedAt(LocalDateTime.now());
-
-        auditRecordRepository.save(record);
+    /** Joins the caller's transaction, so the entry commits or rolls back with the change. */
+    @Transactional
+    public void record(AuditEntry entry) {
+        auditRecordRepository.save(toRecord(entry, entry.getOrganizationId()));
     }
 
-    private String getCorrelationId() {
-        if(!(RequestContextHolder.getRequestAttributes()
-                instanceof ServletRequestAttributes)) {
-            return null;
+    /** For failures, after the failed transaction is over. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordInNewTransaction(AuditEntry entry) {
+        // A failure may name an organization that doesn't exist (a bad id in the URL).
+        Long organizationId = entry.getOrganizationId();
+        if(organizationId != null && !organizationRepository.existsById(organizationId)) {
+            organizationId = null;
         }
+        auditRecordRepository.save(toRecord(entry, organizationId));
+    }
 
-        HttpServletRequest request = ((ServletRequestAttributes)
-                RequestContextHolder.getRequestAttributes())
-                .getRequest();
+    private ControlPlaneAuditRecord toRecord(AuditEntry entry, Long organizationId) {
+        ControlPlaneAuditRecord record = new ControlPlaneAuditRecord();
+        record.setOrganization(organizationId == null ? null : organizationRepository.getReferenceById(organizationId));
+        record.setActor(truncate(entry.getActor(), 100));
+        record.setAction(truncate(entry.getAction(), 100));
+        record.setResourceType(truncate(entry.getResourceType(), 100));
+        record.setResourceId(truncate(entry.getResourceId(), 100));
+        record.setCorrelationId(truncate(entry.getCorrelationId(), 100));
+        record.setDurationMs(entry.getDurationMs());
+        record.setResult(entry.getResult());
+        record.setDetails(truncate(entry.getDetails(), 2000));
+        record.setCreatedAt(LocalDateTime.now());
+        return record;
+    }
 
-        // Only the validated ID set by CorrelationIdFilter is stored, never the raw header.
-        return CorrelationIdFilter.get(request);
+    private static String truncate(String value, int max) {
+        return value == null || value.length() <= max ? value : value.substring(0, max);
     }
 }

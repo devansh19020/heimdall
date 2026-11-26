@@ -20,6 +20,7 @@ import in.devansh.heimdall.management.dto.requestDto.HeaderRuleRequest;
 import in.devansh.heimdall.management.dto.requestDto.RouteRequest;
 import in.devansh.heimdall.management.dto.requestDto.RouteStatusRequest;
 import in.devansh.heimdall.management.dto.responseDto.AuditRecordResponse;
+import in.devansh.heimdall.management.dto.responseDto.HeaderRuleResponse;
 import in.devansh.heimdall.management.dto.responseDto.RouteResponse;
 import in.devansh.heimdall.management.dto.responseDto.RouteVersionResponse;
 import in.devansh.heimdall.management.entity.ApiRoute;
@@ -36,6 +37,7 @@ import in.devansh.heimdall.management.repository.ControlPlaneAuditRecordReposito
 import in.devansh.heimdall.management.repository.RouteConfigurationVersionRepository;
 import in.devansh.heimdall.management.validation.HeaderRuleValidator;
 import in.devansh.heimdall.management.validation.TargetUrlValidator;
+import in.devansh.heimdall.management.audit.Audited;
 
 @Service
 public class RouteService {
@@ -46,7 +48,6 @@ public class RouteService {
     private final RouteConfigurationVersionRepository versionRepository;
     private final ControlPlaneAuditRecordRepository auditRecordRepository;
     private final TenantContext tenantContext;
-    private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final GatewayConfigurationEventService configurationEventService;
     private final TargetUrlValidator targetUrlValidator;
@@ -55,14 +56,13 @@ public class RouteService {
     public RouteService(ApiRouteRepository apiRouteRepository,
                         RouteConfigurationVersionRepository versionRepository,
                         ControlPlaneAuditRecordRepository auditRecordRepository, TenantContext tenantContext,
-                        AuditService auditService, ObjectMapper objectMapper,
+                        ObjectMapper objectMapper,
                         GatewayConfigurationEventService configurationEventService,
                         TargetUrlValidator targetUrlValidator, HeaderRuleValidator headerRuleValidator) {
         this.apiRouteRepository = apiRouteRepository;
         this.versionRepository = versionRepository;
         this.auditRecordRepository = auditRecordRepository;
         this.tenantContext = tenantContext;
-        this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.configurationEventService = configurationEventService;
         this.targetUrlValidator = targetUrlValidator;
@@ -70,11 +70,11 @@ public class RouteService {
     }
 
     @Transactional
+    @Audited(action = "CREATE_ROUTE", resourceType = "API_ROUTE", resourceId = "#request.routeId",
+            details = "'Route configuration version 1 created'")
     public RouteResponse create(RouteRequest request) {
-        long startedAt = System.nanoTime();
-
         Organization organization = tenantContext.getOrganization();
-        validate(request, organization);
+        validate(request, organization, null);
 
         if(apiRouteRepository.existsByOrganizationIdAndRouteId(organization.getId(), request.getRouteId())) {
             throw new ApiException(HttpStatus.CONFLICT, "Route ID already exists for this organization");
@@ -88,10 +88,6 @@ public class RouteService {
         apiRouteRepository.save(route);
 
         saveVersion(route, "CREATED");
-
-        auditService.record(organization, "CREATE_ROUTE",
-                "API_ROUTE", route.getRouteId(), startedAt,
-                "Route configuration version 1 created");
 
         configurationEventService.publish("CREATED", organization.getId(),
                 route.getRouteId(), route.getConfigurationVersion());
@@ -112,9 +108,9 @@ public class RouteService {
     }
 
     @Transactional
+    @Audited(action = "UPDATE_ROUTE", resourceType = "API_ROUTE", resourceId = "#request.routeId",
+            details = "'Route configuration version ' + #result.configurationVersion + ' created'")
     public RouteResponse update(Long id, RouteRequest request) {
-        long startedAt = System.nanoTime();
-
         Organization organization = tenantContext.getOrganization();
         ApiRoute route = getOwnedRoute(id, organization.getId());
 
@@ -122,17 +118,14 @@ public class RouteService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "routeId cannot be changed");
         }
 
-        validate(request, organization);
+        keepHiddenHeaderValues(request, route);
+        validate(request, organization, route.getId());
 
         route.setConfigurationVersion(route.getConfigurationVersion() + 1);
 
         apply(route, request);
 
         saveVersion(route, "UPDATED");
-
-        auditService.record(organization, "UPDATE_ROUTE", "API_ROUTE",
-                route.getRouteId(), startedAt, "Route configuration version " +
-                        route.getConfigurationVersion() + " created");
 
         configurationEventService.publish("UPDATED", organization.getId(),
                 route.getRouteId(), route.getConfigurationVersion());
@@ -141,9 +134,10 @@ public class RouteService {
     }
 
     @Transactional
+    @Audited(action = "CHANGE_ROUTE_STATUS", resourceType = "API_ROUTE", resourceId = "#result?.routeId ?: #id",
+            details = "'Route ' + (#result.active ? 'activated' : 'deactivated') + ', configuration version '"
+                    + " + #result.configurationVersion")
     public RouteResponse changeStatus(Long id, RouteStatusRequest request) {
-        long startedAt = System.nanoTime();
-
         Organization organization = tenantContext.getOrganization();
         ApiRoute route = getOwnedRoute(id, organization.getId());
         route.setActive(request.getActive());
@@ -151,12 +145,8 @@ public class RouteService {
         route.setUpdatedAt(LocalDateTime.now());
 
         String changeType = request.getActive() ? "ACTIVATED" : "DEACTIVATED";
-        String action = request.getActive() ? "ACTIVATE_ROUTE" : "DEACTIVATE_ROUTE";
 
         saveVersion(route, changeType);
-
-        auditService.record(organization, action, "API_ROUTE", route.getRouteId(), startedAt,
-                "Route configuration version " + route.getConfigurationVersion() + " created");
 
         configurationEventService.publish(changeType, organization.getId(),
                 route.getRouteId(), route.getConfigurationVersion());
@@ -164,10 +154,11 @@ public class RouteService {
         return RouteResponse.from(route);
     }
 
+    /** Returns the route's final configuration, which is also kept as its last version. */
     @Transactional
-    public void delete(Long id) {
-        long startedAt = System.nanoTime();
-
+    @Audited(action = "DELETE_ROUTE", resourceType = "API_ROUTE", resourceId = "#result?.routeId ?: #id",
+            details = "'Final configuration saved as version ' + #result.configurationVersion")
+    public RouteResponse delete(Long id) {
         Organization organization = tenantContext.getOrganization();
         ApiRoute route = getOwnedRoute(id, organization.getId());
         route.setConfigurationVersion(route.getConfigurationVersion() + 1);
@@ -175,13 +166,12 @@ public class RouteService {
 
         saveVersion(route, "DELETED");
 
-        auditService.record(organization, "DELETE_ROUTE", "API_ROUTE", route.getRouteId(), startedAt,
-                "Final configuration saved as version " + route.getConfigurationVersion());
-
         configurationEventService.publish("DELETED", organization.getId(),
                 route.getRouteId(), route.getConfigurationVersion());
 
+        RouteResponse finalConfiguration = RouteResponse.from(route);
         apiRouteRepository.delete(route);
+        return finalConfiguration;
     }
 
     @Transactional(readOnly = true)
@@ -200,7 +190,11 @@ public class RouteService {
 
     @Transactional(readOnly = true)
     public List<RouteResponse> findAllActiveForGateway() {
-        return toResponses(apiRouteRepository.findAllByActiveTrueAndOrganizationStatus(OrganizationStatus.ACTIVE));
+        List<RouteResponse> response = new ArrayList<RouteResponse>();
+        for(ApiRoute route : apiRouteRepository.findAllByActiveTrueAndOrganizationStatus(OrganizationStatus.ACTIVE)) {
+            response.add(RouteResponse.forGateway(route));
+        }
+        return response;
     }
 
     private ApiRoute getOwnedRoute(Long id, Long organizationId) {
@@ -238,7 +232,7 @@ public class RouteService {
         }
     }
 
-    private void validate(RouteRequest request, Organization organization) {
+    private void validate(RouteRequest request, Organization organization, Long currentRouteId) {
         String tenantPrefix = "/" + organization.getSlug() + "/";
 
         if(!request.getPathPattern().startsWith(tenantPrefix)) {
@@ -247,6 +241,7 @@ public class RouteService {
         }
 
         validatePathPattern(request.getPathPattern());
+        checkPathPatternUnique(request.getPathPattern(), organization.getId(), currentRouteId);
 
         if(!request.getTargetPathPrefix().startsWith("/")) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "targetPathPrefix must start with /");
@@ -281,6 +276,44 @@ public class RouteService {
         catch(PatternParseException exception) {
             throw new ApiException(HttpStatus.BAD_REQUEST,
                     "pathPattern is not a valid path pattern: " + exception.getMessage());
+        }
+    }
+
+    /**
+     * Two routes whose patterns match the same paths would make routing depend on sort order,
+     * so they are refused. Variable names don't matter: /a/{id} and /a/{key} are the same pattern.
+     */
+    private void checkPathPatternUnique(String pathPattern, Long organizationId, Long currentRouteId) {
+        String normalized = normalizePathPattern(pathPattern);
+        for(ApiRoute other : apiRouteRepository.findAllByOrganizationId(organizationId)) {
+            if(!other.getId().equals(currentRouteId) && normalizePathPattern(other.getPathPattern()).equals(normalized)) {
+                throw new ApiException(HttpStatus.CONFLICT,
+                        "Route '" + other.getRouteId() + "' already uses an equivalent pathPattern");
+            }
+        }
+    }
+
+    static String normalizePathPattern(String pathPattern) {
+        return pathPattern.replaceAll("\\{\\*[^}]*\\}", "{*}").replaceAll("\\{[^}:*]+(?=[:}])", "{");
+    }
+
+    /**
+     * Responses never show REQUEST/ADD header values, so an edit sends those rules back without
+     * one. Such a rule keeps the current value of the rule with the same header name.
+     */
+    private void keepHiddenHeaderValues(RouteRequest request, ApiRoute route) {
+        for(HeaderRuleRequest rule : request.getHeaderRules()) {
+            if(!HeaderRuleResponse.isHidden(rule.getDirection(), rule.getAction())
+                    || (rule.getHeaderValue() != null && !rule.getHeaderValue().isEmpty())) {
+                continue;
+            }
+            for(RouteHeaderRule existing : route.getHeaderRules()) {
+                if(HeaderRuleResponse.isHidden(existing.getDirection(), existing.getAction())
+                        && existing.getHeaderName().equalsIgnoreCase(rule.getHeaderName())) {
+                    rule.setHeaderValue(existing.getHeaderValue());
+                    break;
+                }
+            }
         }
     }
 

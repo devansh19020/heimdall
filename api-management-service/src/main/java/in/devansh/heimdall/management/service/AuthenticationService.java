@@ -1,6 +1,7 @@
 package in.devansh.heimdall.management.service;
 
 import in.devansh.heimdall.management.config.JwtProperties;
+import in.devansh.heimdall.management.audit.Audited;
 import in.devansh.heimdall.management.dto.requestDto.LoginRequest;
 import in.devansh.heimdall.management.dto.responseDto.LoginResponse;
 import in.devansh.heimdall.management.entity.ManagementUser;
@@ -51,7 +52,11 @@ public class AuthenticationService {
         this.dummyPasswordHash = passwordEncoder.encode(UUID.randomUUID().toString());
     }
 
-    @Transactional(readOnly = true)
+    // Not read-only: the audit entry for a successful login is written in this transaction.
+    @Transactional
+    @Audited(action = "LOGIN", resourceType = "MANAGEMENT_USER", resourceId = "#request.username",
+            actor = "#request.username", organization = "#result?.organizationId",
+            details = "'Signed in as ' + #result.role")
     public LoginResponse login(LoginRequest request, String clientIp) {
 
         loginThrottleService.assertAllowed(request.getUsername(), clientIp);

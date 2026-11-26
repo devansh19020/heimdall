@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 
+import in.devansh.heimdall.management.audit.Audited;
 import in.devansh.heimdall.management.dto.requestDto.ApiKeyRequest;
 import in.devansh.heimdall.management.dto.responseDto.ApiKeyCreatedResponse;
 import in.devansh.heimdall.management.dto.responseDto.ApiKeyResponse;
@@ -45,23 +46,21 @@ public class ApiKeyService {
 
     private final ApiKeyRepository apiKeyRepository;
     private final TenantContext tenantContext;
-    private final AuditService auditService;
     private final GatewayConfigurationEventService configurationEventService;
     private final SecureRandom random = new SecureRandom();
 
     public ApiKeyService(ApiKeyRepository apiKeyRepository, TenantContext tenantContext,
-                         AuditService auditService,
                          GatewayConfigurationEventService configurationEventService) {
         this.apiKeyRepository = apiKeyRepository;
         this.tenantContext = tenantContext;
-        this.auditService = auditService;
         this.configurationEventService = configurationEventService;
     }
 
     @Transactional
+    @Audited(action = "CREATE_API_KEY", resourceType = "API_KEY",
+            resourceId = "#result?.apiKey.keyPrefix ?: #request.name",
+            details = "'API key ''' + #result.apiKey.name + ''' created'")
     public ApiKeyCreatedResponse create(ApiKeyRequest request) {
-        long startedAt = System.nanoTime();
-
         Organization organization = tenantContext.getOrganization();
 
         if(apiKeyRepository.countByOrganizationIdAndRevokedAtIsNull(organization.getId())
@@ -85,9 +84,6 @@ public class ApiKeyService {
         apiKey.setUpdatedAt(now);
         apiKeyRepository.save(apiKey);
 
-        auditService.record(organization, "CREATE_API_KEY", "API_KEY", prefix, startedAt,
-                "API key '" + apiKey.getName() + "' created");
-
         configurationEventService.publish("API_KEY_CREATED", organization.getId(), null, null);
 
         return new ApiKeyCreatedResponse(key, ApiKeyResponse.from(apiKey));
@@ -106,24 +102,22 @@ public class ApiKeyService {
 
     /** Revoking is permanent. Revoking a key that is already revoked changes nothing. */
     @Transactional
-    public void revoke(Long id) {
-        long startedAt = System.nanoTime();
-
+    @Audited(action = "REVOKE_API_KEY", resourceType = "API_KEY", resourceId = "#result?.keyPrefix ?: #id",
+            details = "'API key ''' + #result.name + ''' revoked'")
+    public ApiKeyResponse revoke(Long id) {
         Organization organization = tenantContext.getOrganization();
         ApiKey apiKey = apiKeyRepository.findByIdAndOrganizationId(id, organization.getId())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "API key not found"));
 
         if(apiKey.isRevoked()) {
-            return;
+            return ApiKeyResponse.from(apiKey);
         }
 
         apiKey.setRevokedAt(LocalDateTime.now());
         apiKey.setUpdatedAt(apiKey.getRevokedAt());
 
-        auditService.record(organization, "REVOKE_API_KEY", "API_KEY", apiKey.getKeyPrefix(), startedAt,
-                "API key '" + apiKey.getName() + "' revoked");
-
         configurationEventService.publish("API_KEY_REVOKED", organization.getId(), null, null);
+        return ApiKeyResponse.from(apiKey);
     }
 
     /** Unrevoked, unexpired keys of active organizations. */

@@ -35,10 +35,20 @@ public class RouteResponse {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
+    /** For tenants and version snapshots: secret-bearing header values are masked. */
     public static RouteResponse from(ApiRoute route) {
+        return from(route, true);
+    }
+
+    /** For the gateway, which needs the real header values. */
+    public static RouteResponse forGateway(ApiRoute route) {
+        return from(route, false);
+    }
+
+    private static RouteResponse from(ApiRoute route, boolean maskSecrets) {
         List<HeaderRuleResponse> rules = new ArrayList<HeaderRuleResponse>();
         for(RouteHeaderRule rule : route.getHeaderRules()) {
-            rules.add(HeaderRuleResponse.from(rule));
+            rules.add(maskSecrets ? HeaderRuleResponse.from(rule) : HeaderRuleResponse.unmasked(rule));
         }
 
         return new RouteResponse(route.getId(), route.getOrganization().getId(), route.getRouteId(),

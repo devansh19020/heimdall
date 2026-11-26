@@ -615,6 +615,10 @@
         row.querySelector(".rule-action").value = rule && rule.action ? rule.action : "ADD";
         row.querySelector(".rule-name").value = rule && rule.headerName ? rule.headerName : "";
         row.querySelector(".rule-value").value = rule && rule.headerValue ? rule.headerValue : "";
+        if(rule && rule.valueMasked) {
+            // Request header values are never sent back; an empty box keeps the stored value.
+            row.querySelector(".rule-value").placeholder = "Hidden (leave blank to keep)";
+        }
         elements.headerRulesContainer.appendChild(row);
     }
 
@@ -879,7 +883,8 @@
         elements.auditTableBody.innerHTML = state.audits.map(function(audit) {
             return '<tr><td><div class="cell-primary"><strong>' + escapeHtml(audit.action) + '</strong><small>' + audit.durationMs + ' ms</small></div></td>' +
                 '<td><div class="cell-primary"><strong>' + escapeHtml(audit.resourceType) + '</strong><small>' + escapeHtml(audit.resourceId) + '</small></div></td>' +
-                '<td>' + escapeHtml(audit.actor) + '</td><td><span class="status status-active">' + escapeHtml(audit.result) + '</span></td>' +
+                '<td>' + escapeHtml(audit.actor) + '</td><td><span class="status ' + (audit.result === "SUCCESS" ? "status-active" : "status-suspended") + '"' +
+                    (audit.details ? ' title="' + escapeHtml(audit.details) + '"' : '') + '>' + escapeHtml(audit.result) + '</span></td>' +
                 '<td class="cell-secondary">' + escapeHtml(audit.correlationId || "—") + '</td>' +
                 '<td class="cell-secondary">' + formatDateTime(audit.createdAt) + '</td></tr>';
         }).join("");

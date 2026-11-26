@@ -14,4 +14,6 @@ public class HeaderRule {
     private String action;
     private String headerName;
     private String headerValue;
+    /** Always false in the gateway's feed; present so the field is recognised. */
+    private boolean valueMasked;
 }
