@@ -5,8 +5,11 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 import in.devansh.heimdall.management.audit.AuditEntry;
+import in.devansh.heimdall.management.dto.responseDto.AuditRecordResponse;
 import in.devansh.heimdall.management.entity.ControlPlaneAuditRecord;
 import in.devansh.heimdall.management.repository.ControlPlaneAuditRecordRepository;
 import in.devansh.heimdall.management.repository.OrganizationRepository;
@@ -39,6 +42,26 @@ public class AuditService {
             organizationId = null;
         }
         auditRecordRepository.save(toRecord(entry, organizationId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<AuditRecordResponse> findRecent(Long organizationId, boolean platformOnly) {
+        List<ControlPlaneAuditRecord> records;
+        if(platformOnly) {
+            records = auditRecordRepository.findTop500ByOrganizationIsNullOrderByCreatedAtDesc();
+        }
+        else if(organizationId != null) {
+            records = auditRecordRepository.findTop500ByOrganizationIdOrderByCreatedAtDesc(organizationId);
+        }
+        else {
+            records = auditRecordRepository.findTop500ByOrderByCreatedAtDesc();
+        }
+
+        List<AuditRecordResponse> response = new ArrayList<AuditRecordResponse>();
+        for(ControlPlaneAuditRecord record : records) {
+            response.add(AuditRecordResponse.from(record));
+        }
+        return response;
     }
 
     private ControlPlaneAuditRecord toRecord(AuditEntry entry, Long organizationId) {

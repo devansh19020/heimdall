@@ -12,6 +12,9 @@ class PathPatternNormalizationTest {
                 .isEqualTo(RouteService.normalizePathPattern("/o/items/{key}"));
         assertThat(RouteService.normalizePathPattern("/o/{*rest}"))
                 .isEqualTo(RouteService.normalizePathPattern("/o/{*path}"));
+        // A trailing capture-all matches exactly what ** matches.
+        assertThat(RouteService.normalizePathPattern("/o/catalog/{*rest}"))
+                .isEqualTo(RouteService.normalizePathPattern("/o/catalog/**"));
         assertThat(RouteService.normalizePathPattern("/o/{id:\\d+}"))
                 .isEqualTo(RouteService.normalizePathPattern("/o/{n:\\d+}"));
     }

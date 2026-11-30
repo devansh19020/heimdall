@@ -281,7 +281,7 @@ public class RouteService {
 
     /**
      * Two routes whose patterns match the same paths would make routing depend on sort order,
-     * so they are refused. Variable names don't matter: /a/{id} and /a/{key} are the same pattern.
+     * so they are refused (see normalizePathPattern for what counts as the same).
      */
     private void checkPathPatternUnique(String pathPattern, Long organizationId, Long currentRouteId) {
         String normalized = normalizePathPattern(pathPattern);
@@ -293,8 +293,12 @@ public class RouteService {
         }
     }
 
+    /**
+     * A form in which equivalent patterns are equal: variable names are dropped, and a trailing
+     * capture-all {*name} becomes **, since both match whatever is left of the path.
+     */
     static String normalizePathPattern(String pathPattern) {
-        return pathPattern.replaceAll("\\{\\*[^}]*\\}", "{*}").replaceAll("\\{[^}:*]+(?=[:}])", "{");
+        return pathPattern.replaceAll("\\{\\*[^}]*\\}", "**").replaceAll("\\{[^}:*]+(?=[:}])", "{");
     }
 
     /**

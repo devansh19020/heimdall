@@ -11,6 +11,7 @@ import java.time.LocalDateTime;
 public class AuditRecordResponse {
 
     private Long id;
+    private Long organizationId;
     private String actor;
     private String action;
     private String resourceType;
@@ -22,7 +23,9 @@ public class AuditRecordResponse {
     private LocalDateTime createdAt;
 
     public static AuditRecordResponse from(ControlPlaneAuditRecord record) {
-        return new AuditRecordResponse(record.getId(), record.getActor(), record.getAction(),
+        return new AuditRecordResponse(record.getId(),
+                record.getOrganization() == null ? null : record.getOrganization().getId(),
+                record.getActor(), record.getAction(),
                 record.getResourceType(), record.getResourceId(), record.getCorrelationId(),
                 record.getDurationMs(), record.getResult(), record.getDetails(), record.getCreatedAt());
     }

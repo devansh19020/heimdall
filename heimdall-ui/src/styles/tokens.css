@@ -1,0 +1,101 @@
+/*
+ * Heimdall console tokens.
+ * Cool glacier surfaces, fjord ink, and one accent: horn brass (Gjallarhorn), used for the
+ * primary action, focus and the route "bridge". Status colours always come with an icon and
+ * a word. Chart series follow the validated categorical order (blue, orange, aqua).
+ */
+:root {
+  color-scheme: light;
+
+  --page: #eef1f4;
+  --panel: #ffffff;
+  --sunken: #f5f7f9;
+  --ink: #17212b;
+  --ink-2: #56626f;
+  --ink-3: #7b8693;
+  --rule: #d6dde4;
+  --rule-strong: #b5c0cb;
+
+  --brass: #8f5e10;
+  --brass-hover: #7a4f0b;
+  --on-brass: #ffffff;
+  --brass-wash: #f3e9d6;
+  --bridge: #a8721c;
+
+  --ok: #2c7548;
+  --ok-wash: #e1f0e6;
+  --warn: #835600;
+  --warn-wash: #faefd6;
+  --danger: #b0372b;
+  --danger-wash: #f9e4e1;
+
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --grid: #e6ebf0;
+  --axis: #7b8693;
+
+  --font-sans: "Familjen Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* Type scale: 1.2 ratio from a 15px body. */
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-hero: clamp(3.25rem, 7vw, 6rem);
+
+  --radius-control: 4px;
+  --radius-panel: 8px;
+  --radius-pill: 999px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  --rail-width: 236px;
+  --focus-ring: 0 0 0 2px var(--panel), 0 0 0 4px var(--brass);
+  --shadow-dialog: 0 18px 50px rgb(23 33 43 / 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --page: #121920;
+    --panel: #18212b;
+    --sunken: #1d2732;
+    --ink: #e4e9ee;
+    --ink-2: #9ca8b5;
+    --ink-3: #7d8996;
+    --rule: #2a3643;
+    --rule-strong: #3b4958;
+
+    --brass: #d6a24a;
+    --brass-hover: #e2b462;
+    --on-brass: #17212b;
+    --brass-wash: #33291a;
+    --bridge: #c8933b;
+
+    --ok: #5fbf82;
+    --ok-wash: #183526;
+    --warn: #e3b14f;
+    --warn-wash: #3a2e15;
+    --danger: #ee7c70;
+    --danger-wash: #3d1f1d;
+
+    --series-1: #338ced;
+    --series-2: #e76624;
+    --series-3: #00a888;
+    --grid: #25313d;
+    --axis: #7d8996;
+
+    --shadow-dialog: 0 18px 50px rgb(0 0 0 / 0.5);
+  }
+}
