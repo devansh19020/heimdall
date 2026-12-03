@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
@@ -15,11 +16,16 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 
+import in.devansh.heimdall.management.config.JwtKeys;
 import in.devansh.heimdall.management.repository.ManagementUserRepository;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,6 +39,9 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
 
     @Autowired
     private JwtEncoder jwtEncoder;
+
+    @Autowired
+    private JwtKeys jwtKeys;
 
     @Autowired
     private ManagementUserRepository managementUserRepository;
@@ -100,11 +109,22 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
         // Positive control: a fully valid token works, so the rejections below are for the stated reason.
         assertPlatformAccess(jwtEncoder, claims(tokenVersion, "heimdall-management"), 200);
 
-        JwtEncoder otherKey = NimbusJwtEncoder.withSecretKey(new SecretKeySpec(
-                "a-completely-different-secret-key-of-32-bytes+".getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
-                .algorithm(MacAlgorithm.HS256).build();
-
+        // Signed by some other RSA key.
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair other = generator.generateKeyPair();
+        JwtEncoder otherKey = NimbusJwtEncoder.withKeyPair((RSAPublicKey) other.getPublic(),
+                (RSAPrivateKey) other.getPrivate()).build();
         assertPlatformAccess(otherKey, claims(tokenVersion, "heimdall-management"), 401);
+
+        // Algorithm confusion: HS256 keyed with the (public) RSA key must not pass as RS256.
+        byte[] publicKey = jwtKeys.getSigningKey().toRSAPublicKey().getEncoded();
+        JwtEncoder confused = NimbusJwtEncoder.withSecretKey(new SecretKeySpec(publicKey, "HmacSHA256"))
+                .algorithm(MacAlgorithm.HS256).build();
+        String forged = confused.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(),
+                claims(tokenVersion, "heimdall-management"))).getTokenValue();
+        mockMvc.perform(get("/api/platform/organizations").header("Authorization", "Bearer " + forged))
+                .andExpect(status().isUnauthorized());
         assertPlatformAccess(jwtEncoder, claims(tokenVersion, "some-other-service"), 401);
         assertPlatformAccess(jwtEncoder, claims(tokenVersion + 1, "heimdall-management"), 401);
     }
@@ -234,6 +254,24 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().is(expectedStatus));
     }
 
+    @Test
+    void tokensAreRs256WithAKeyIdThatThePublicKeySetPublishes() throws Exception {
+        String token = login(PLATFORM_ADMIN, PLATFORM_ADMIN_PASSWORD);
+        String header = new String(Base64.getUrlDecoder().decode(token.split("\\.")[0]), StandardCharsets.UTF_8);
+        assertThat(header).contains("\"alg\":\"RS256\"").contains("\"kid\":\"" + jwtKeys.getKeyId() + "\"");
+
+        String jwks = mockMvc.perform(get("/.well-known/jwks.json"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", org.hamcrest.Matchers.containsString("max-age=300")))
+                .andReturn().getResponse().getContentAsString();
+        List<String> kids = JsonPath.read(jwks, "$.keys[*].kid");
+        assertThat(kids).containsExactly(jwtKeys.getKeyId());
+        // Only public parameters: no private exponent or CRT values.
+        List<Object> privateParts = JsonPath.read(jwks, "$.keys[*].d");
+        assertThat(privateParts).isEmpty();
+    }
+
     private JwtClaimsSet claims(long tokenVersion, String audience) {
         Instant now = Instant.now();
         return JwtClaimsSet.builder()
@@ -249,7 +287,7 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
 
     private void assertPlatformAccess(JwtEncoder encoder, JwtClaimsSet claims, int expectedStatus) throws Exception {
         String token = encoder.encode(JwtEncoderParameters.from(
-                JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+                JwsHeader.with(SignatureAlgorithm.RS256).build(), claims)).getTokenValue();
 
         mockMvc.perform(get("/api/platform/organizations").header("Authorization", "Bearer " + token))
                 .andExpect(status().is(expectedStatus));

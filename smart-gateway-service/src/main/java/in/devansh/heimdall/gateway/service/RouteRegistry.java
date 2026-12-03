@@ -24,6 +24,11 @@ public class RouteRegistry {
     private final AtomicReference<List<CompiledRoute>> routes =
             new AtomicReference<List<CompiledRoute>>(Collections.<CompiledRoute>emptyList());
 
+    /** Routes currently matched against requests (those that compiled). */
+    public int size() {
+        return routes.get().size();
+    }
+
     public void replaceAll(List<GatewayRoute> gatewayRoutes) {
         List<CompiledRoute> compiledRoutes = new ArrayList<CompiledRoute>();
 

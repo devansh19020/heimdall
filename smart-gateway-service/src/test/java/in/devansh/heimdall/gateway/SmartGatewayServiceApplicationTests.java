@@ -1,5 +1,8 @@
 package in.devansh.heimdall.gateway;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -67,7 +70,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "GATEKEEPER_GATEWAY_PASSWORD=test-gateway-service-password",
         "GATEKEEPER_REDIS_PASSWORD=",
         "gateway.config.refresh-interval-ms=3600000",
-        "gateway.proxy.max-request-bytes=1024"
+        "gateway.proxy.max-request-bytes=1024",
+        // Tests turn metrics export off by default; this test scrapes the Prometheus registry.
+        "management.prometheus.metrics.export.enabled=true"
 })
 @AutoConfigureMockMvc
 @Import(SmartGatewayServiceApplicationTests.Containers.class)
@@ -116,6 +121,9 @@ class SmartGatewayServiceApplicationTests {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private MeterRegistry meterRegistry;
 
     @Autowired
     private ConsumerFactory<String, String> consumerFactory;
@@ -247,6 +255,30 @@ class SmartGatewayServiceApplicationTests {
         mockMvc.perform(get("/nobody/here"))
                 .andExpect(status().isNotFound())
                 .andExpect(header().string("X-Correlation-ID", not(containsString(" "))));
+    }
+
+    @Test
+    void requestsAreMeasuredByOutcomeAndRouteWithBoundedTags() throws Exception {
+        mockMvc.perform(get("/acme/orders/metrics-1")).andExpect(status().isOk());
+        mockMvc.perform(get("/nobody/random-" + System.nanoTime())).andExpect(status().isNotFound());
+
+        Timer forwarded = meterRegistry.find("heimdall.gateway.requests")
+                .tags("outcome", "FORWARDED", "route", "orders", "status", "2xx").timer();
+        assertThat(forwarded).isNotNull();
+        assertThat(forwarded.count()).isGreaterThanOrEqualTo(1);
+        assertThat(meterRegistry.find("heimdall.gateway.upstream").tags("route", "orders").timer()).isNotNull();
+
+        // Unmatched traffic shares one series: the URL never becomes a tag.
+        Timer unmatched = meterRegistry.find("heimdall.gateway.requests")
+                .tags("outcome", "ROUTE_NOT_FOUND", "route", "none", "organization", "none").timer();
+        assertThat(unmatched).isNotNull();
+        assertThat(meterRegistry.find("heimdall.gateway.routes").gauge().value()).isGreaterThan(0);
+
+        String scrape = ((PrometheusMeterRegistry) meterRegistry).scrape();
+        assertThat(scrape).contains("heimdall_gateway_requests_seconds_bucket")
+                .contains("heimdall_gateway_access_events_dropped_total")
+                .contains("heimdall_gateway_config_age_seconds")
+                .doesNotContain("random-");
     }
 
     @Test

@@ -12,6 +12,7 @@ import in.devansh.heimdall.gateway.dto.GatewayApiKey;
 import in.devansh.heimdall.gateway.dto.GatewayRoute;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 import in.devansh.heimdall.gateway.client.ManagementApiClient;
 
@@ -41,8 +42,31 @@ public class GatewayConfigurationLoader implements ApplicationRunner {
        refresh();
     }
 
+    /** When configuration last loaded successfully (epoch ms), 0 before the first load. */
+    private volatile long lastSuccessfulRefreshAt;
+    private final AtomicLong failedRefreshes = new AtomicLong();
+
     /** Serialized, so a Kafka-triggered and a scheduled reload never interleave. */
     public synchronized void refresh() {
+        try {
+            load();
+            lastSuccessfulRefreshAt = System.currentTimeMillis();
+        }
+        catch(RuntimeException exception) {
+            failedRefreshes.incrementAndGet();
+            throw exception;
+        }
+    }
+
+    public long getLastSuccessfulRefreshAt() {
+        return lastSuccessfulRefreshAt;
+    }
+
+    public long getFailedRefreshes() {
+        return failedRefreshes.get();
+    }
+
+    private void load() {
         List<GatewayRoute> routes = managementApiClient.fetchActiveRoutes();
         List<GatewayApiKey> apiKeys = managementApiClient.fetchActiveApiKeys();
 

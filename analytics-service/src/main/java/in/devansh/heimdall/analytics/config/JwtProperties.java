@@ -3,38 +3,34 @@ package in.devansh.heimdall.analytics.config;
 import lombok.Getter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-import java.nio.charset.StandardCharsets;
-import java.util.Locale;
+import java.net.URI;
 
 /**
- * Settings for validating API Management's tokens. Analytics only verifies tokens, it never
- * issues them, but it shares management's HS256 secret, so the same startup checks apply.
+ * Settings for verifying API Management's tokens. Analytics holds no key: it reads
+ * management's public keys from jwkSetUri (fetched on first use, cached, and refetched when a
+ * token names a key it hasn't seen, which is how key rotation reaches it).
  */
 @Getter
 @ConfigurationProperties(prefix = "security.jwt")
 public class JwtProperties {
 
-    static final int MIN_SECRET_BYTES = 32;
-
-    private final String secret;
+    private final String jwkSetUri;
     private final String issuer;
     private final String audience;
 
-    public JwtProperties(String secret, String issuer, String audience) {
-        if(secret == null || secret.trim().isEmpty()) {
-            throw new IllegalStateException("security.jwt.secret is not set. " +
-                    "Set GATEKEEPER_JWT_SECRET (see .env.example).");
+    public JwtProperties(String jwkSetUri, String issuer, String audience) {
+        if(jwkSetUri == null || jwkSetUri.trim().isEmpty()) {
+            throw new IllegalStateException("security.jwt.jwk-set-uri is not set. Set GATEKEEPER_JWKS_URI " +
+                    "to management's /.well-known/jwks.json.");
         }
-        if(secret.getBytes(StandardCharsets.UTF_8).length < MIN_SECRET_BYTES) {
-            throw new IllegalStateException("security.jwt.secret must be at least " + MIN_SECRET_BYTES + " bytes");
-        }
-        if(secret.toLowerCase(Locale.ENGLISH).contains("change-me")) {
-            throw new IllegalStateException("security.jwt.secret still holds the placeholder from .env.example");
+        String scheme = URI.create(jwkSetUri.trim()).getScheme();
+        if(!"http".equals(scheme) && !"https".equals(scheme)) {
+            throw new IllegalStateException("security.jwt.jwk-set-uri must be an http(s) URL");
         }
         if(issuer == null || issuer.trim().isEmpty() || audience == null || audience.trim().isEmpty()) {
             throw new IllegalStateException("security.jwt.issuer and security.jwt.audience must be set");
         }
-        this.secret = secret;
+        this.jwkSetUri = jwkSetUri.trim();
         this.issuer = issuer;
         this.audience = audience;
     }

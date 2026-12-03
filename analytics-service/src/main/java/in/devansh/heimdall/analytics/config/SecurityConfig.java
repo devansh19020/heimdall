@@ -11,7 +11,7 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.security.oauth2.jwt.JwtClaimValidator;
@@ -21,15 +21,14 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.SecurityFilterChain;
 
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 
 /**
- * Analytics accepts API Management's tokens: same issuer and HS256 secret, and the
- * heimdall-analytics audience, which management adds only to admin tokens.
+ * Analytics accepts API Management's tokens: RS256, verified with the public keys management
+ * publishes at /.well-known/jwks.json, from management's issuer, with the heimdall-analytics
+ * audience (which management adds only to admin tokens).
  *
  * Unlike management, analytics can't check the user against the database on each request, so
  * a revoked or disabled user's token keeps working here until it expires (15 minutes by default).
@@ -37,6 +36,9 @@ import java.util.List;
 @Configuration
 @EnableConfigurationProperties(JwtProperties.class)
 public class SecurityConfig {
+
+    static final String[] OPERATIONS_ENDPOINTS = {
+            "/actuator/health", "/actuator/health/**", "/actuator/info", "/actuator/prometheus"};
 
     public static final String ROLE_CLAIM = "role";
     public static final String ORGANIZATION_CLAIM = "organizationId";
@@ -51,6 +53,8 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/health").permitAll()
+                        // Only served on the private metrics port (management.server.port).
+                        .requestMatchers(OPERATIONS_ENDPOINTS).permitAll()
                         .requestMatchers("/api/analytics/**").hasAnyRole("PLATFORM_ADMIN", "TENANT_ADMIN")
                         .anyRequest().denyAll()
                 )
@@ -62,9 +66,9 @@ public class SecurityConfig {
 
     @Bean
     public JwtDecoder jwtDecoder(JwtProperties jwtProperties) {
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(new SecretKeySpec(
-                        jwtProperties.getSecret().getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
-                .macAlgorithm(MacAlgorithm.HS256).build();
+        // RS256 only, with management's published keys. Nothing is fetched until the first token.
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(jwtProperties.getJwkSetUri())
+                .jwsAlgorithm(SignatureAlgorithm.RS256).build();
 
         OAuth2TokenValidator<Jwt> expiryRequired =
                 new JwtClaimValidator<Instant>(JwtClaimNames.EXP, exp -> exp != null);

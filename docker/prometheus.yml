@@ -1,0 +1,15 @@
+# Scrapes the three services' private metrics ports on the compose network.
+#   docker compose --profile app --profile observability up -d   ->   http://localhost:9090
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: heimdall
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["management:9081"]
+        labels: { service: api-management }
+      - targets: ["gateway:9080"]
+        labels: { service: smart-gateway }
+      - targets: ["analytics:9082"]
+        labels: { service: analytics }

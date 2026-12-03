@@ -146,8 +146,14 @@ public class GatewayService {
             HttpHeaders requestHeaders = headerPolicy.requestHeaders(request, route, correlationId);
 
             forwarded = true;
-            TargetResponse targetResponse = proxyClient.forward(request.getMethod(), target,
-                    requestHeaders, body, timeout(route));
+            long upstreamStartedAt = System.nanoTime();
+            TargetResponse targetResponse;
+            try {
+                targetResponse = proxyClient.forward(request.getMethod(), target, requestHeaders, body, timeout(route));
+            }
+            finally {
+                request.setAttribute(GatewayRequestAttributes.UPSTREAM_NANOS, System.nanoTime() - upstreamStartedAt);
+            }
 
             HttpHeaders responseHeaders = headerPolicy.responseHeaders(targetResponse.getHeaders(), route);
 

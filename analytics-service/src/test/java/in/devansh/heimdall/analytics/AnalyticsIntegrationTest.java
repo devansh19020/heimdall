@@ -1,5 +1,19 @@
 package in.devansh.heimdall.analytics;
 
+import com.nimbusds.jose.JOSEException;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
+import com.nimbusds.jose.proc.SecurityContext;
+import com.sun.net.httpserver.HttpServer;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,7 +30,6 @@ import org.springframework.data.mongodb.core.index.IndexInfo;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
@@ -27,7 +40,6 @@ import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.mongodb.MongoDBContainer;
 import org.testcontainers.utility.DockerImageName;
 
-import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -56,7 +68,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * gateway's JSON shape, and come out through the API under the caller's tenant scope.
  */
 @SpringBootTest(properties = {
-        "GATEKEEPER_JWT_SECRET=" + AnalyticsIntegrationTest.SECRET,
         // Replaced by the container's service connection; only has to resolve.
         "GATEKEEPER_MONGO_URI=mongodb://localhost:1/unused"
 })
@@ -65,7 +76,42 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Testcontainers(disabledWithoutDocker = true)
 class AnalyticsIntegrationTest {
 
-    static final String SECRET = "test-only-analytics-secret-that-is-long-enough-for-hs256";
+    /** Stands in for management: signs test tokens, and its public key is served as a JWKS. */
+    private static final RSAKey SIGNING_KEY = generateKey();
+    private static final HttpServer JWKS_SERVER = serveJwks();
+
+    @DynamicPropertySource
+    static void jwks(DynamicPropertyRegistry registry) {
+        registry.add("security.jwt.jwk-set-uri",
+                () -> "http://localhost:" + JWKS_SERVER.getAddress().getPort() + "/.well-known/jwks.json");
+    }
+
+    private static RSAKey generateKey() {
+        try {
+            return new RSAKeyGenerator(2048).keyID("test-key").algorithm(JWSAlgorithm.RS256).generate();
+        }
+        catch(JOSEException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private static HttpServer serveJwks() {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+            byte[] body = new JWKSet(SIGNING_KEY.toPublicJWK()).toString().getBytes(StandardCharsets.UTF_8);
+            server.createContext("/.well-known/jwks.json", exchange -> {
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+                exchange.close();
+            });
+            server.start();
+            return server;
+        }
+        catch(IOException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
 
     /** Start of the hour two hours ago: every event falls in the two hours after it. */
     private static final Instant BASE = Instant.now().truncatedTo(ChronoUnit.HOURS).minus(2, ChronoUnit.HOURS);
@@ -287,6 +333,15 @@ class AnalyticsIntegrationTest {
         mockMvc.perform(get("/api/analytics/summary").header("Authorization", bearer("GATEWAY_SERVICE", null)))
                 .andExpect(status().isForbidden());
 
+        // Signed by a key management never published.
+        RSAKey stranger = generateKey();
+        Instant now = Instant.now();
+        String forged = sign(stranger, JwtClaimsSet.builder().issuer("heimdall-api-management")
+                .audience(Arrays.asList("heimdall-analytics")).issuedAt(now).expiresAt(now.plusSeconds(600))
+                .subject("intruder").claim("role", "PLATFORM_ADMIN").build());
+        mockMvc.perform(get("/api/analytics/summary").header("Authorization", "Bearer " + forged))
+                .andExpect(status().isUnauthorized());
+
         mockMvc.perform(get("/health")).andExpect(status().isOk());
     }
 
@@ -346,10 +401,12 @@ class AnalyticsIntegrationTest {
         if(organizationId != null) {
             claims.claim("organizationId", organizationId);
         }
-        NimbusJwtEncoder encoder = NimbusJwtEncoder.withSecretKey(
-                new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"))
-                .algorithm(MacAlgorithm.HS256).build();
-        return "Bearer " + encoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(),
-                claims.build())).getTokenValue();
+        return "Bearer " + sign(SIGNING_KEY, claims.build());
+    }
+
+    private static String sign(RSAKey key, JwtClaimsSet claims) {
+        NimbusJwtEncoder encoder = new NimbusJwtEncoder(new ImmutableJWKSet<SecurityContext>(new JWKSet(key)));
+        return encoder.encode(JwtEncoderParameters.from(
+                JwsHeader.with(SignatureAlgorithm.RS256).keyId(key.getKeyID()).build(), claims)).getTokenValue();
     }
 }

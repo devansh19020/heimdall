@@ -1,5 +1,6 @@
 package in.devansh.heimdall.management.service;
 
+import in.devansh.heimdall.management.config.JwtKeys;
 import in.devansh.heimdall.management.config.JwtProperties;
 import in.devansh.heimdall.management.audit.Audited;
 import in.devansh.heimdall.management.dto.requestDto.LoginRequest;
@@ -10,9 +11,10 @@ import in.devansh.heimdall.management.exception.ApiException;
 import in.devansh.heimdall.management.repository.ManagementUserRepository;
 import in.devansh.heimdall.management.security.ActiveUserTokenValidator;
 import in.devansh.heimdall.management.security.LoginThrottleService;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
 import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
@@ -33,6 +35,8 @@ public class AuthenticationService {
     private final PasswordEncoder passwordEncoder;
     private final JwtEncoder jwtEncoder;
     private final JwtProperties jwtProperties;
+    private final JwtKeys jwtKeys;
+    private final MeterRegistry meterRegistry;
     private final LoginThrottleService loginThrottleService;
 
     /**
@@ -43,11 +47,14 @@ public class AuthenticationService {
 
     public AuthenticationService(ManagementUserRepository managementUserRepository,
                                  PasswordEncoder passwordEncoder, JwtEncoder jwtEncoder,
-                                 JwtProperties jwtProperties, LoginThrottleService loginThrottleService) {
+                                 JwtProperties jwtProperties, JwtKeys jwtKeys, LoginThrottleService loginThrottleService,
+                                 MeterRegistry meterRegistry) {
         this.managementUserRepository = managementUserRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtEncoder = jwtEncoder;
         this.jwtProperties = jwtProperties;
+        this.jwtKeys = jwtKeys;
+        this.meterRegistry = meterRegistry;
         this.loginThrottleService = loginThrottleService;
         this.dummyPasswordHash = passwordEncoder.encode(UUID.randomUUID().toString());
     }
@@ -59,7 +66,13 @@ public class AuthenticationService {
             details = "'Signed in as ' + #result.role")
     public LoginResponse login(LoginRequest request, String clientIp) {
 
-        loginThrottleService.assertAllowed(request.getUsername(), clientIp);
+        try {
+            loginThrottleService.assertAllowed(request.getUsername(), clientIp);
+        }
+        catch(ApiException exception) {
+            countLogin("throttled");
+            throw exception;
+        }
 
         Optional<ManagementUser> found = managementUserRepository.findByUsername(request.getUsername());
 
@@ -70,16 +83,19 @@ public class AuthenticationService {
 
         if(!found.isPresent() || !passwordMatches || !found.get().isEnabled()) {
             loginThrottleService.recordFailure(request.getUsername(), clientIp);
+            countLogin("invalid_credentials");
             throw invalidCredentials();
         }
 
         ManagementUser user = found.get();
 
         if(user.getOrganization() != null && user.getOrganization().getStatus() != OrganizationStatus.ACTIVE) {
+            countLogin("organization_inactive");
             throw new ApiException(HttpStatus.FORBIDDEN, "The organization is not active");
         }
 
         loginThrottleService.recordSuccess(request.getUsername());
+        countLogin("success");
 
         Instant issuedAt = Instant.now();
         String role = user.getRole().getName();
@@ -107,11 +123,16 @@ public class AuthenticationService {
             claims.claim(ActiveUserTokenValidator.ORGANIZATION_CLAIM, organizationId);
         }
 
-        JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
+        JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).keyId(jwtKeys.getKeyId()).build();
         String token = jwtEncoder.encode(
                 JwtEncoderParameters.from(header, claims.build())).getTokenValue();
 
         return new LoginResponse(token, "Bearer", expirationSeconds, role, organizationId);
+    }
+
+    /** heimdall_management_logins_total{outcome}: a rise in invalid_credentials or throttled is an attack signal. */
+    private void countLogin(String outcome) {
+        meterRegistry.counter("heimdall.management.logins", "outcome", outcome).increment();
     }
 
     private boolean passwordMatches(String rawPassword, String hash) {

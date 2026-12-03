@@ -19,6 +19,7 @@ import java.util.UUID;
 
 import in.devansh.heimdall.gateway.analytics.AccessEvent;
 import in.devansh.heimdall.gateway.analytics.AccessEventPublisher;
+import in.devansh.heimdall.gateway.metrics.GatewayMetrics;
 
 /**
  * Logs one line per request: method, path, status, gateway outcome, route and duration, and
@@ -32,11 +33,13 @@ public class AccessLogFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger("gateway.access");
 
     private final AccessEventPublisher accessEventPublisher;
+    private final GatewayMetrics metrics;
     private final String gatewayInstanceId;
 
-    public AccessLogFilter(AccessEventPublisher accessEventPublisher,
+    public AccessLogFilter(AccessEventPublisher accessEventPublisher, GatewayMetrics metrics,
                            @Value("${gateway.instance-id}") String gatewayInstanceId) {
         this.accessEventPublisher = accessEventPublisher;
+        this.metrics = metrics;
         this.gatewayInstanceId = gatewayInstanceId;
     }
 
@@ -49,7 +52,8 @@ public class AccessLogFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
         }
         finally {
-            long durationMs = (System.nanoTime() - startedAt) / 1_000_000;
+            long durationNanos = System.nanoTime() - startedAt;
+            long durationMs = durationNanos / 1_000_000;
 
             log.info("{} {} -> {} outcome={} org={} route={} key={} {}ms",
                     request.getMethod(), request.getRequestURI(), response.getStatus(),
@@ -62,6 +66,15 @@ public class AccessLogFilter extends OncePerRequestFilter {
             // Only requests that matched a tenant's route are tenant usage; unmatched traffic
             // (scanners, typos) stays in the log and out of analytics.
             Object organizationId = request.getAttribute(GatewayRequestAttributes.ORGANIZATION_ID);
+            metrics.recordRequest((String) request.getAttribute(GatewayRequestAttributes.OUTCOME), response.getStatus(),
+                    organizationId instanceof Long ? (Long) organizationId : null,
+                    (String) request.getAttribute(GatewayRequestAttributes.ROUTE_ID), durationNanos);
+            Object upstreamNanos = request.getAttribute(GatewayRequestAttributes.UPSTREAM_NANOS);
+            if(upstreamNanos instanceof Long) {
+                metrics.recordUpstream((String) request.getAttribute(GatewayRequestAttributes.OUTCOME),
+                        organizationId instanceof Long ? (Long) organizationId : null,
+                        (String) request.getAttribute(GatewayRequestAttributes.ROUTE_ID), (Long) upstreamNanos);
+            }
             if(organizationId instanceof Long) {
                 accessEventPublisher.publish(event(request, response, (Long) organizationId, durationMs));
             }

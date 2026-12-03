@@ -1,5 +1,7 @@
 package in.devansh.heimdall.analytics.event;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.Header;
@@ -41,9 +43,17 @@ public class AccessEventConsumer {
     private final AccessEventStore store;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final AnalyticsProperties properties;
+    private final Counter stored;
+    private final Counter deadLettered;
 
     public AccessEventConsumer(ObjectMapper objectMapper, AccessEventStore store,
-                               KafkaTemplate<String, String> kafkaTemplate, AnalyticsProperties properties) {
+                               KafkaTemplate<String, String> kafkaTemplate, AnalyticsProperties properties,
+                               MeterRegistry meterRegistry) {
+        this.stored = Counter.builder("heimdall.analytics.events.stored")
+                .description("Access events written to MongoDB (redeliveries included)").register(meterRegistry);
+        this.deadLettered = Counter.builder("heimdall.analytics.events.dead_lettered")
+                .description("Records sent to the dead-letter topic because they were not valid access events")
+                .register(meterRegistry);
         this.objectMapper = objectMapper;
         this.store = store;
         this.kafkaTemplate = kafkaTemplate;
@@ -84,9 +94,11 @@ public class AccessEventConsumer {
         }
 
         store.saveAll(events);
+        stored.increment(events.size());
 
         for(int i = 0; i < rejected.size(); i++) {
             deadLetter(rejected.get(i), reasons.get(i));
+            deadLettered.increment();
         }
     }
 
