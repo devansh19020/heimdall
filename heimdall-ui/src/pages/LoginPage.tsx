@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { getEndReason } from "../auth/session";
 import { signIn, useSession } from "../auth/useSession";
@@ -10,6 +10,9 @@ const endMessages = {
   "signed-out": null,
 } as const;
 
+/** After this long, a pending sign-in is probably waiting for idle servers to start. */
+export const SLOW_SIGN_IN_MS = 4000;
+
 export function LoginPage() {
   const session = useSession();
   const navigate = useNavigate();
@@ -17,8 +20,18 @@ export function LoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const from = (location.state as { from?: string } | null)?.from ?? "/traffic";
+
+  useEffect(() => {
+    if (!pending) {
+      setSlow(false);
+      return;
+    }
+    const timer = setTimeout(() => setSlow(true), SLOW_SIGN_IN_MS);
+    return () => clearTimeout(timer);
+  }, [pending]);
 
   if (session) return <Navigate to={from} replace />;
   const reason = getEndReason();
@@ -74,6 +87,7 @@ export function LoginPage() {
           <button type="submit" className="button primary" disabled={pending || !username.trim() || !password}>
             {pending ? "Signing in…" : "Sign in"}
           </button>
+          {slow && <p className="lede" role="status">Still working. If the servers were idle, they can take a minute or two to start.</p>}
         </form>
       </section>
     </div>

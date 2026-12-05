@@ -14,6 +14,17 @@ routes, API keys and policies in a web console, and they see the traffic their r
 - **Audit and isolation.** Every admin change is audited. Tenants can only read and change their
   own organization's data.
 
+## Live demo
+
+Runs on free tiers (Vercel, Render, TiDB Cloud, Aiven, MongoDB Atlas): see
+[docs/08-deploying-the-live-demo.md](docs/08-deploying-the-live-demo.md). The servers sleep when idle,
+so the first request can take a minute or two.
+
+<!-- Add the links once deployed:
+- Admin console: https://<your-project>.vercel.app
+- Gateway: https://<gateway>.onrender.com
+-->
+
 ## Architecture
 
 ```mermaid

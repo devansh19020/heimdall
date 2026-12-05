@@ -1,11 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../App";
 import { endSession, getSession } from "../auth/session";
-import { LoginPage } from "./LoginPage";
+import { LoginPage, SLOW_SIGN_IN_MS } from "./LoginPage";
 
 function renderLogin() {
   const router = createMemoryRouter([
@@ -24,6 +24,7 @@ function loginResponse(role: string, organizationId: number | null) {
 afterEach(() => {
   endSession("signed-out");
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("LoginPage", () => {
@@ -64,5 +65,28 @@ describe("LoginPage", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid username or password");
     expect(screen.getByLabelText("Password")).toHaveValue("");
+  });
+
+  it("explains a slow sign-in, which usually means the servers are waking up", async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>((resolve) => { answer = resolve; })));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    renderLogin();
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.type(screen.getByLabelText("Username"), "acme-admin");
+    await user.type(screen.getByLabelText("Password"), "secret-password");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(SLOW_SIGN_IN_MS); });
+    expect(screen.getByRole("status")).toHaveTextContent("can take a minute or two to start");
+
+    await act(async () => {
+      answer(new Response(JSON.stringify({ status: 401, message: "Invalid username or password" }),
+        { status: 401, headers: { "Content-Type": "application/json" } }));
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Invalid username or password");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 });

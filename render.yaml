@@ -1,0 +1,153 @@
+# Render Blueprint for the free live demo. Step-by-step guide: docs/08-deploying-the-live-demo.md.
+#
+# Free tier: 512 MB / 0.1 CPU per service, sleeps after 15 minutes idle, and free services can't
+# receive private-network traffic, so the services call each other by their public URLs.
+# MySQL (TiDB Cloud), Kafka (Aiven) and MongoDB (Atlas) are hosted elsewhere.
+#
+# Secrets are never in this file:
+# - sync: false values are asked for once, when the Blueprint is first applied.
+# - The Kafka secrets go into the heimdall-kafka env group in the dashboard (Render ignores
+#   sync: false inside env groups, and keeps dashboard-added variables when the Blueprint syncs).
+
+envVarGroups:
+  - name: heimdall-kafka
+    envVars:
+      # Added in the dashboard (Env Groups > heimdall-kafka), not here:
+      #   GATEKEEPER_KAFKA_SERVERS                     Aiven service URI, host:port
+      #   SPRING_KAFKA_SSL_TRUST_STORE_CERTIFICATES    contents of ca.pem
+      #   SPRING_KAFKA_SSL_KEY_STORE_CERTIFICATE_CHAIN contents of service.cert
+      #   SPRING_KAFKA_SSL_KEY_STORE_KEY               contents of service.key
+      - key: SPRING_KAFKA_SECURITY_PROTOCOL
+        value: SSL
+      - key: SPRING_KAFKA_SSL_TRUST_STORE_TYPE
+        value: PEM
+      - key: SPRING_KAFKA_SSL_KEY_STORE_TYPE
+        value: PEM
+      # The code declares topics with more partitions than Aiven's free tier allows;
+      # the topics are created by hand in the Aiven console instead.
+      - key: SPRING_KAFKA_ADMIN_AUTO_CREATE
+        value: "false"
+  - name: heimdall-jvm
+    envVars:
+      # Fit 512 MB and start faster on 0.1 CPU.
+      - key: JAVA_TOOL_OPTIONS
+        value: "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xss512k -XX:MaxMetaspaceSize=160m -XX:+ExitOnOutOfMemoryError"
+      # Health and metrics stay on localhost, so Render only sees (and routes to) the app port.
+      - key: GATEKEEPER_METRICS_ADDRESS
+        value: 127.0.0.1
+
+services:
+  - type: keyvalue
+    name: heimdall-redis
+    plan: free
+    region: oregon
+    # Internal connections only (no password inside Render's network).
+    ipAllowList: []
+    maxmemoryPolicy: allkeys-lru
+
+  - type: web
+    name: heimdall-management
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerContext: ./api-management-service
+    dockerfilePath: ./api-management-service/Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - api-management-service/**
+    envVars:
+      - fromGroup: heimdall-kafka
+      - fromGroup: heimdall-jvm
+      - key: PORT
+        value: 8081
+      - key: GATEKEEPER_JWT_PRIVATE_KEY
+        sync: false
+      - key: GATEKEEPER_PLATFORM_ADMIN_PASSWORD
+        sync: false
+      # Random; the gateway reads the same value below. Nobody needs to type it.
+      - key: GATEKEEPER_GATEWAY_PASSWORD
+        generateValue: true
+      - key: GATEKEEPER_DB_URL
+        sync: false
+      - key: GATEKEEPER_DB_USERNAME
+        sync: false
+      - key: GATEKEEPER_DB_PASSWORD
+        sync: false
+      # The Vercel URL, e.g. https://heimdall-ui.vercel.app (no trailing slash).
+      - key: GATEKEEPER_UI_ORIGINS
+        sync: false
+      # The URL carries host and port, and no password: it overrides the password property,
+      # which still needs a value because it has no default.
+      - key: SPRING_DATA_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: heimdall-redis
+          property: connectionString
+      - key: GATEKEEPER_REDIS_PASSWORD
+        value: unused-the-redis-url-has-none
+
+  - type: web
+    name: heimdall-gateway
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerContext: ./smart-gateway-service
+    dockerfilePath: ./smart-gateway-service/Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - smart-gateway-service/**
+    envVars:
+      - fromGroup: heimdall-kafka
+      - fromGroup: heimdall-jvm
+      - key: PORT
+        value: 8080
+      - key: GATEKEEPER_GATEWAY_PASSWORD
+        fromService:
+          type: web
+          name: heimdall-management
+          envVarKey: GATEKEEPER_GATEWAY_PASSWORD
+      # https://<management service>.onrender.com
+      - key: GATEKEEPER_MANAGEMENT_URL
+        sync: false
+      # Management may still be waking up when the gateway starts.
+      - key: GATEKEEPER_CONFIG_STARTUP_TIMEOUT
+        value: 5m
+      # A fixed id keeps the gateway's Kafka consumer group the same across restarts.
+      - key: GATEKEEPER_GATEWAY_INSTANCE_ID
+        value: render-1
+      - key: SPRING_DATA_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: heimdall-redis
+          property: connectionString
+      - key: GATEKEEPER_REDIS_PASSWORD
+        value: unused-the-redis-url-has-none
+
+  - type: web
+    name: heimdall-analytics
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerContext: ./analytics-service
+    dockerfilePath: ./analytics-service/Dockerfile
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - analytics-service/**
+    envVars:
+      - fromGroup: heimdall-kafka
+      - fromGroup: heimdall-jvm
+      - key: PORT
+        value: 8082
+      - key: GATEKEEPER_MONGO_URI
+        sync: false
+      # https://<management service>.onrender.com/.well-known/jwks.json
+      - key: GATEKEEPER_JWKS_URI
+        sync: false
+      - key: GATEKEEPER_UI_ORIGINS
+        sync: false
